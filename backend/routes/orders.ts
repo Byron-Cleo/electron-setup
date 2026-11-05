@@ -120,6 +120,37 @@ router.get("/unpaid-count", async (_req, res) => {
   }
 });
 
+// Pending voids for one waiter on the shift that is currently taking orders.
+// A void stays here until it is replaced or its shift ends — the card must not
+// be scoped by calendar day (a night shift crosses midnight) and must not fall
+// back to "the oldest void" when a plain order is placed.
+router.get("/pending-voids", async (req, res) => {
+  const { userId } = req.query;
+  if (typeof userId !== "string" || !isUuid(userId)) {
+    return res.status(400).json({ error: "userId must be a valid user id" });
+  }
+
+  try {
+    const currentShift = await resolveCurrentShift();
+    if (!currentShift) return res.json([]);
+
+    const voids = await prisma.order.findMany({
+      where: {
+        shiftId: currentShift.id,
+        userId,
+        isVoid: true,
+        replacementOrders: { none: {} },
+      },
+      include: { OrderItem: true },
+      orderBy: { createdAt: "asc" },
+    });
+    res.json(voids);
+  } catch (e) {
+    console.error("Error listing pending voids:", e);
+    res.status(500).json({ error: "Failed to list pending voids" });
+  }
+});
+
 router.get("/", async (req, res) => {
   let where: { orderNumber?: number } = {};
   if (req.query.orderNumber !== undefined) {
@@ -138,6 +169,7 @@ router.get("/", async (req, res) => {
         OrderItem: { include: { Starch: true, Vegetable: true } },
         User: { select: { name: true } },
         Customer: { select: { id: true, name: true, phone: true } },
+        voidedOrder: { select: { id: true, orderNumber: true } },
       },
     });
     res.json(orders);
@@ -194,16 +226,41 @@ const lineKey = (item: {
   }
 
   try {
-    // Optional replacement link: new order replaces an existing VOIDED order
+    // Optional replacement link: new order replaces an existing VOIDED order.
+    // A void can be replaced once, by the waiter who placed it, on the shift
+    // that is still serving. These checks keep the card, the report and the
+    // receipt from disagreeing (and the unique index backs them up).
     let replacementOf: { id: string } | null = null;
     if (voidedOrderId) {
-      replacementOf = await prisma.order.findFirst({
+      if (!isUuid(voidedOrderId)) {
+        return res.status(400).json({ error: "voidedOrderId must be a valid order id" });
+      }
+      const voided = await prisma.order.findFirst({
         where: { id: voidedOrderId, isVoid: true },
-        select: { id: true },
+        select: {
+          id: true,
+          userId: true,
+          shiftId: true,
+          isPaid: true,
+          replacementOrders: { select: { id: true }, take: 1 },
+        },
       });
-      if (!replacementOf) {
+      if (!voided) {
         return res.status(400).json({ error: "voidedOrderId must reference an existing voided order" });
       }
+      if (voided.isPaid) {
+        return res.status(400).json({ error: "Paid orders cannot be replaced" });
+      }
+      if (voided.userId !== userId) {
+        return res.status(403).json({ error: "Only the waiter who placed the voided order can replace it" });
+      }
+      if (voided.shiftId !== currentShift.id) {
+        return res.status(400).json({ error: "Cannot replace a voided order from a different shift" });
+      }
+      if (voided.replacementOrders.length > 0) {
+        return res.status(409).json({ error: "This voided order already has a replacement" });
+      }
+      replacementOf = { id: voided.id };
     }
 
     const order = await prisma.$transaction(async (tx) => {
@@ -367,7 +424,10 @@ const lineKey = (item: {
 
       return tx.order.findUnique({
         where: { id: created.id },
-        include: { OrderItem: true },
+        include: {
+          OrderItem: true,
+          voidedOrder: { select: { id: true, orderNumber: true } },
+        },
       });
     });
 
@@ -381,6 +441,11 @@ const lineKey = (item: {
   } catch (e: unknown) {
     if ((e as { code?: string })?.code === "P2025") {
       return res.status(404).json({ error: "Menu item not found" });
+    }
+    // Two replacements raced for the same void: the unique index rejects the
+    // loser. Report it as a conflict rather than a server fault.
+    if ((e as { code?: string })?.code === "P2002") {
+      return res.status(409).json({ error: "This voided order already has a replacement" });
     }
     // A stock rejection is the waiter's problem to fix, not a server fault:
     // report it as 409 with per-line numbers so the cart can be adjusted in
@@ -431,6 +496,10 @@ router.patch("/:id/payment", async (req, res) => {
 
     if (order.isPaid) {
       return res.status(400).json({ error: "Order is already paid" });
+    }
+
+    if (order.isVoid) {
+      return res.status(400).json({ error: "Voided orders cannot be paid" });
     }
 
     if (isPartial) {
@@ -638,6 +707,10 @@ router.post("/:id/void", async (req, res) => {
 
     if (order.isVoid) {
       return res.status(400).json({ error: "Order is already voided" });
+    }
+
+    if (order.isPaid) {
+      return res.status(400).json({ error: "Paid orders cannot be voided" });
     }
 
     // Check if order belongs to the shift currently taking orders — same

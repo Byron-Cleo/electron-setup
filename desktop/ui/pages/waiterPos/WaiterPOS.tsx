@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react"
 import { useNavigate } from "react-router-dom"
 import { Sunrise, Sun, Moon, ShoppingBasket, CupSoda, Ban, TriangleAlert, Lock } from "lucide-react"
+import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Heading } from "@/components/ui/heading"
 import { cn } from "@/lib/utils"
@@ -25,7 +26,7 @@ export function WaiterPOS() {
   const [voidDialogOpen, setVoidDialogOpen] = useState(false)
   const [noShift, setNoShift] = useState(false)
   const [noConfig, setNoConfig] = useState(false)
-  const { voidedOrders } = useWaiterOrder()
+  const { voidedOrders, voidsError, refreshVoidedOrders } = useWaiterOrder()
 
   useEffect(() => {
     const id = setInterval(() => setHour(new Date().getHours()), 60000)
@@ -141,6 +142,18 @@ export function WaiterPOS() {
 
   return (
     <div className="space-y-8">
+      {voidsError && (
+        <Card className="border-amber-200 bg-amber-50/40">
+          <CardContent className="flex items-center justify-between gap-3 p-4">
+            <p className="text-sm text-amber-800">
+              Could not load voided orders: {voidsError}
+            </p>
+            <Button size="sm" variant="outline" onClick={refreshVoidedOrders}>
+              Retry
+            </Button>
+          </CardContent>
+        </Card>
+      )}
       <section>
         <Heading as="h2" className="text-sm text-brand-green uppercase tracking-wider mb-4">Now Serving</Heading>
         <div className="flex flex-wrap justify-center gap-4">
@@ -160,8 +173,8 @@ export function WaiterPOS() {
                 <span className="text-base font-bold text-red-700 text-center">VOID ORDERS</span>
                 <span className="text-xs text-red-600/80 text-center">
                   {voidedOrders.length === 1
-                    ? "1 order needs regeneration"
-                    : `${voidedOrders.length} orders need regeneration`}
+                    ? "1 void needs replacement"
+                    : `${voidedOrders.length} voids need replacement`}
                 </span>
               </CardContent>
             </Card>

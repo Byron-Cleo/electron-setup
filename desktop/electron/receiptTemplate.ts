@@ -210,6 +210,7 @@ function stationBody(data: ReceiptData, label: string): string {
   ${blockCenter(label, "font-size:16px; font-weight:bold; letter-spacing:1px;")}
   ${divider()}
   ${row("Order #", String(data.order.number), "font-weight:bold; font-size:15px;", "font-weight:bold; font-size:15px;")}
+  ${data.order.replacesOrderNumber != null ? blockCenter(`** REPLACES ORDER #${data.order.replacesOrderNumber} **`, "font-weight:bold; margin-top:2px;") : ""}
   ${row("Meal", data.order.mealType, "font-weight:bold;")}
   ${row("Serving", formatDate(data.order.createdAt), "font-weight:bold;")}
   ${row("Waiter", data.waiter.name)}

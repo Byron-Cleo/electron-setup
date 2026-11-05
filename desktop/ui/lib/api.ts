@@ -841,6 +841,18 @@ export async function getOrders(orderNumber?: number): Promise<Order[]> {
   return apiFetch(`/orders${query}`)
 }
 
+/**
+ * Voids still awaiting a replacement for this waiter on the shift currently
+ * taking orders. Deliberately not `getOrders()`: the whole orders table is
+ * large, and a calendar-day filter drops night-shift voids after midnight.
+ */
+export async function getPendingVoids(userId: string): Promise<Order[]> {
+  if (window.electron?.order?.getPendingVoids) {
+    return window.electron.order.getPendingVoids(userId)
+  }
+  return apiFetch(`/orders/pending-voids?userId=${encodeURIComponent(userId)}`)
+}
+
 export async function getDashboardSummary(): Promise<DashboardSummary> {
   if (window.electron?.dashboard?.getSummary) {
     return window.electron.dashboard.getSummary()

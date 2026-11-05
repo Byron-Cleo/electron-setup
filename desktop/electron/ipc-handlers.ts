@@ -262,6 +262,9 @@ export function registerOrderListHandlers() {
   });
   ipcMain.handle("order:get-count", async () => apiFetch("/orders/count"));
   ipcMain.handle("order:get-unpaid-count", async () => apiFetch("/orders/unpaid-count"));
+  ipcMain.handle("order:get-pending-voids", async (_event, userId: string) =>
+    apiFetch(`/orders/pending-voids?userId=${encodeURIComponent(userId)}`)
+  );
   ipcMain.handle("order:void", async (_event, orderId: string, data) =>
     apiFetch(`/orders/${orderId}/void`, { method: "POST", body: JSON.stringify(data) })
   );

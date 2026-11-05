@@ -1,6 +1,7 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react"
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { useAuthStore } from "@/stores/auth"
-import { getAccompaniments, getMenuByMealType, getOrders } from "@/lib/api"
+import { useLiveRefresh } from "@/hooks/useLiveRefresh"
+import { getAccompaniments, getMenuByMealType, getPendingVoids } from "@/lib/api"
 
 const STORAGE_KEY = "eraeva.waiterOrder.v2"
 
@@ -54,6 +55,20 @@ function toCartAccompaniment(a: Accompaniment | undefined): OrderAccompaniment |
   return { id: a.id, name: a.name, category: a.category, price: a.price, isDefault: a.isDefault }
 }
 
+/**
+ * Resolve the void a replacement order should link to. Only an explicitly
+ * selected pending void counts — never fall back to the oldest, which silently
+ * attached unrelated orders to a void and hid the red card.
+ */
+// eslint-disable-next-line react-refresh/only-export-components
+export function resolveReplacementVoid<T extends { id: string }>(
+  voidedOrders: T[],
+  replacementTargetId: string | null,
+): T | undefined {
+  if (!replacementTargetId) return undefined
+  return voidedOrders.find((o) => o.id === replacementTargetId)
+}
+
 interface WaiterOrderContextValue {
   items: OrderLineItem[]
   addToOrder: (
@@ -69,6 +84,9 @@ interface WaiterOrderContextValue {
   clearOrder: () => void
   totalPrice: number
   voidedOrders: Order[]
+  voidsLoaded: boolean
+  voidsError: string | null
+  refreshVoidedOrders: () => void
   clearVoidedOrder: (id: string) => void
   replacementTargetId: string | null
   setReplacementTargetId: (id: string | null) => void
@@ -106,52 +124,95 @@ export function WaiterOrderProvider({ children }: { children: ReactNode }) {
     }
   })
 
+  // The void the waiter explicitly chose to replace. Persisted with the cart so
+  // navigating to the menu (or a reload) cannot lose the link — it is never
+  // inferred from "the oldest void".
+  const [replacementTargetId, setReplacementTargetId] = useState<string | null>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY)
+      if (!raw) return null
+      const parsed = JSON.parse(raw) as { waiterId?: string; replacementTargetId?: string | null }
+      if (parsed.waiterId !== user?.id) return null
+      return parsed.replacementTargetId ?? null
+    } catch {
+      return null
+    }
+  })
+
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ waiterId: user?.id ?? null, items }))
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({ waiterId: user?.id ?? null, items, replacementTargetId }),
+      )
     } catch {
       // storage unavailable — ignore
     }
-  }, [items, user?.id])
+  }, [items, user?.id, replacementTargetId])
 
   const [voidedOrders, setVoidedOrders] = useState<Order[]>([])
+  const [voidsLoaded, setVoidsLoaded] = useState(false)
+  const [voidsError, setVoidsError] = useState<string | null>(null)
+  const voidRequestRef = useRef(0)
 
-  useEffect(() => {
-    if (!user) return
-    let cancelled = false
-    async function fetchVoidedOrders() {
-      try {
-        const orders = await getOrders()
-        const today = new Date().toDateString()
-        // Voided orders that already have a replacement are done — don't nag again
-        const replacedIds = new Set(
-          orders.filter((o) => !o.isVoid && o.voidedOrderId).map((o) => o.voidedOrderId as string),
-        )
-        const voided = orders
-          .filter(
-            (o) =>
-              o.isVoid &&
-              o.userId === user?.id &&
-              new Date(o.createdAt).toDateString() === today &&
-              !replacedIds.has(o.id),
-          )
-          .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())
-        if (!cancelled) setVoidedOrders(voided)
-      } catch {
-        // Ignore errors for voided orders
-      }
+  const fetchPendingVoids = useCallback(async (opts: { silent?: boolean } = {}) => {
+    const requestId = ++voidRequestRef.current
+    if (!user) {
+      setVoidedOrders([])
+      setVoidsLoaded(true)
+      setVoidsError(null)
+      return
     }
-    fetchVoidedOrders()
-    return () => {
-      cancelled = true
+    if (!opts.silent) setVoidsLoaded(false)
+    try {
+      const voids = await getPendingVoids(user.id)
+      if (requestId !== voidRequestRef.current) return
+      setVoidedOrders(voids)
+      // A restored target that is no longer pending (already replaced, or its
+      // shift ended) must not survive and silently link the next order.
+      setReplacementTargetId((current) =>
+        current && !voids.some((o) => o.id === current) ? null : current,
+      )
+      setVoidsError(null)
+    } catch (err) {
+      if (requestId !== voidRequestRef.current) return
+      setVoidsError(err instanceof Error ? err.message : "Failed to load voided orders")
+    } finally {
+      if (requestId === voidRequestRef.current) setVoidsLoaded(true)
     }
   }, [user])
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void fetchPendingVoids()
+  }, [fetchPendingVoids])
+
+  // A manager can void an order while the waiter is on the home screen; the
+  // card must appear without a re-login, and clear as soon as the replacement
+  // is placed.
+  useLiveRefresh(
+    ["order.voided", "order.created", "order.paid", "shift.opened", "shift.closed"],
+    () => {
+      void fetchPendingVoids({ silent: true })
+    },
+  )
+
+  // Fallback for terminals where the SSE bridge is unavailable.
+  useEffect(() => {
+    if (!user) return
+    const id = setInterval(() => {
+      void fetchPendingVoids({ silent: true })
+    }, 15000)
+    return () => clearInterval(id)
+  }, [user, fetchPendingVoids])
+
+  const refreshVoidedOrders = useCallback(() => {
+    void fetchPendingVoids()
+  }, [fetchPendingVoids])
 
   const clearVoidedOrder = useCallback((id: string) => {
     setVoidedOrders((prev) => prev.filter((o) => o.id !== id))
   }, [])
-
-  const [replacementTargetId, setReplacementTargetId] = useState<string | null>(null)
 
   // Best-effort: merge the voided order's lines into the current cart, clamped
   // to today's stock; unavailable items are skipped silently
@@ -273,8 +334,41 @@ export function WaiterOrderProvider({ children }: { children: ReactNode }) {
   }, [items])
 
   const value = useMemo(
-    () => ({ items, addToOrder, updateAccompaniments, updateQuantity, removeItem, clearOrder, totalPrice, voidedOrders, clearVoidedOrder, replacementTargetId, setReplacementTargetId, prefillFromVoid, applyShortfalls }),
-    [items, addToOrder, updateAccompaniments, updateQuantity, removeItem, clearOrder, totalPrice, voidedOrders, clearVoidedOrder, replacementTargetId, prefillFromVoid, applyShortfalls],
+    () => ({
+      items,
+      addToOrder,
+      updateAccompaniments,
+      updateQuantity,
+      removeItem,
+      clearOrder,
+      totalPrice,
+      voidedOrders,
+      voidsLoaded,
+      voidsError,
+      refreshVoidedOrders,
+      clearVoidedOrder,
+      replacementTargetId,
+      setReplacementTargetId,
+      prefillFromVoid,
+      applyShortfalls,
+    }),
+    [
+      items,
+      addToOrder,
+      updateAccompaniments,
+      updateQuantity,
+      removeItem,
+      clearOrder,
+      totalPrice,
+      voidedOrders,
+      voidsLoaded,
+      voidsError,
+      refreshVoidedOrders,
+      clearVoidedOrder,
+      replacementTargetId,
+      prefillFromVoid,
+      applyShortfalls,
+    ],
   )
 
   return <WaiterOrderContext.Provider value={value}>{children}</WaiterOrderContext.Provider>

@@ -1,6 +1,6 @@
 ## Platform
 
-frontend + electron
+frontend + electron + backend
 
 ## Status
 
@@ -8,25 +8,34 @@ Complete
 
 ## Goals
 
-- **Receipt header** — show `Contact Us: 0729586892` directly below the branch name on the customer receipt (HTML + thermal) and the shift report
-- **Receipt branding** — branch label all caps (`AIRPORT`), footer contact label `Tel:` → `Mobile:`, services footer now starts with `AI Integration, IT Consulting`
-- **Card Grid emoji** — one emoji per category tile in the waiter POS Card Grid (Chicken 🐔, Snacks 🌭, Fish 🐟, …), sized so it does **not** lengthen the cards
-- **Card Grid selected ring** — the red selection ring on a category tile is no longer cropped by the scroll container (padding on the grid's parent element)
+- **Void card** — a manager void raises a red `VOID` card on the original waiter's POS, without a re-login
+- **Explicit replacement** — the waiter picks the void; an order is never auto-linked to "the oldest void"
+- **One-to-one link** — `Order.voidedOrderId` is set once, guarded by the API and a DB unique index
+- **Receipt audit** — HTML + thermal receipts print `** REPLACES ORDER #N **`
+- **No invalid transitions** — a void cannot be paid; a paid order cannot be voided
 
 ## Notes
 
-- **Receipt data shape** — `contact?: string` was added to `ReceiptData.restaurant` and `ShiftReportData.restaurant` in both `desktop/electron/receiptTemplate.ts` and `desktop/ui/types/electron.d.ts`. The restaurant footer data is duplicated in three places (`desktop/ui/lib/receipt.ts` `RESTAURANT_INFO`, `ShiftCloseDialog.tsx`, `ShiftReport.tsx`) — all three were updated.
-- **Thermal `Tel:` → `Mobile:`** — there are three print paths, all updated: `receipt.ts` `plainTextLines` (customer ticket), `receiptTemplate.ts` `customerBody` (HTML customer), `receiptTemplate.ts` `shiftReportBody` (HTML shift report). The thermal shift report has its own `pushCenter` block, so both thermal paths got the Contact Us line.
-- **Emoji map** (`WaiterMenuBrowser.tsx` `CATEGORY_EMOJI`) matches on a lowercased **substring**, most specific first — `grand-ma` must be tested before `chicken`, otherwise Grand-Ma Chicken would get the plain 🐔. Unknown categories fall back to 🍽️. The emoji span is `aria-hidden` so screen readers still announce only the category name.
-- **Emoji placement** — the emoji sits **under the title**, on the right of the "N dishes / N available" wording, in a `justify-between` row (`text-2xl leading-none`). The wording block is two 10 px lines (≈25 px), which is taller than the 24 px emoji, so the tile height is unchanged.
-- **Emoji does not change card height** — verified by A/B measurement in the browser: **59.5 px** with the emoji hidden and **59.5 px** with it shown.
-- **Ring clipping fix** — the selected tile uses `ring-2 ring-brand-red`, a box-shadow drawn *outside* the border box, so any ancestor with `overflow` clips it. The scroller in `WaiterMenuGrid.tsx` is `overflow-y-auto`; the fix is `p-1` on the grid container in `WaiterMenuBrowser.tsx` (the operator's suggested "padding on the parent element containing all the grid cards"). Measured clearance is now **4.5 px** vs. the 2 px ring spread.
-- **Emoji choices are operator-driven** — every glyph was picked in review, including corrections (Nduma-Ngwashi 🍠 sweet potato, Special Meals 🍟 chips, Mbuzi Fry 🐐 goat, Athola 🍖 roast, Liver 🥓, Glass SODA 🥤). Unicode has **no** water-bottle or liver emoji; the registry was queried directly (`unicodedata`) to confirm what exists. The baby bottle 🍼 was explicitly rejected and is **not used anywhere**.
-- **Verification setup** — the box's dev DB (`eraevadb_dev`) is **stale** (no `pinLookup` column) so the dev backend's PIN login 500s. For local browser testing a local backend was run against the local `eraevadb` with `PIN_PEPPER=eraeva-pos-fallback-pepper` (the pepper the stored `pinLookup` fingerprints were built with). Waiter **Mercy** = PIN **1975**.
-- **SSH tunnel disabled** — the launchd agent `com.eraeva.postunnel` (`RunAtLoad` + `KeepAlive`, 10 s throttle) was holding local 3001/5123/3111/5433, which is why `npm run dev:all` failed with "Port 5123 is already in use". It was `bootout`ed **and** `disable`d, so it will not return at login. `~/.ssh/config` still carries the four `LocalForward` lines.
-- **Still open** — the installed `.exe` terminals keep their own bundle; a `npm run build:win` installer is required (must be built on Windows — no wine on this Mac) before terminals show any of this.
+- **Root cause of the "consumed card"** — `WaiterMenu.tsx` auto-selected `replacementTargetId ?? voidedOrders[0]?.id`. A normal order then linked to the oldest void, removed it from the list, and stamped the wrong replacement number. The fallback is gone; only `resolveReplacementVoid(voidedOrders, replacementTargetId)` can link.
+- **Stale/absent card** — pending voids now come from the new `GET /orders/pending-voids?userId=...`, refreshed on `order.voided` / `order.created` / `order.paid` / `shift.opened` / `shift.closed`, with a 15 s poll fallback and a visible error + Retry.
+- **Midnight shifts** — the old calendar-day filter was removed; the server scopes by `resolveCurrentShift()` and `shiftId`, so a night shift crossing midnight keeps its card.
+- **Persisted target** — `replacementTargetId` is saved with the cart in `STORAGE_KEY`; a target that is no longer pending is cleared when the fetch response arrives (not via a render effect).
+- **Guards** — `POST /orders` rejects another waiter's void (403), a different shift (400), an already-replaced void (409), and a paid target (400); `PATCH /:id/payment` rejects a void; `POST /:id/void` rejects a paid order. `@@unique([voidedOrderId])` plus the P2002 catch back the one-to-one rule.
+- **Receipt paths** — `receipt.ts` `plainTextLines` (thermal) and `receiptTemplate.ts` `stationBody` (HTML) both print the replacement line; `Cashier.tsx` reprint and `lib/receipt.ts` prefer `order.voidedOrder?.orderNumber`.
+- **Historical data** — the local `eraevadb` had 10 duplicate `voidedOrderId` groups. Kept the earliest link per void, nulled 12 extras (204 links remain, zero duplicates), then applied `Order_voidedOrderId_key`. Pre-change dump: `/tmp/eraevadb-pre-void-tests.dump`.
+- **Tests run on `eraevadb`** — operator instruction. Backend 51/51 (new `void-replacement.test.ts` 14), frontend 24/24 (new helper test 4). `tsc -b` clean; no new lint issues (the one `any` at `backend/routes/orders.ts:564` is pre-existing).
+- **Still open** — the installed `.exe` terminals keep their own bundle; `npm run build:win` (on Windows) is required before waiters see the card/receipt changes.
 
 ## History
+
+### frontend + electron + backend - 2026-11-05 — Void Replacement Flow
+
+- **Red void card fixed** — pending voids come from `GET /orders/pending-voids`, refreshed by live events + 15 s polling, scoped by the serving shift instead of the calendar day; the waiter POS shows an error banner with Retry when the fetch fails
+- **No more auto-linking** — removed the `voidedOrders[0]` fallback; `resolveReplacementVoid` only links the void the waiter explicitly picked, and the choice is persisted with the cart
+- **Server guards + one-to-one** — replacement requires the original waiter, the serving shift, an unreplaced void and an unpaid target; `PATCH /payment` rejects voids, `POST /void` rejects paid orders; `@@unique([voidedOrderId])` added
+- **Receipt audit trail** — `** REPLACES ORDER #N **` now prints on both the HTML and thermal customer receipts; Cashier reprint and `lib/receipt.ts` prefer `order.voidedOrder?.orderNumber`
+- **Duplicate cleanup** — kept the earliest replacement per void and nulled 12 extra links in `eraevadb` (204 remain), then synced the schema
+- **Verified** — `tsc -b` clean; backend 51/51 and frontend 24/24 against `eraevadb`; lint adds no new issues; branch `feature/waiter/void-replacement-flow`
 
 ### frontend + electron + backend - 2026-11-04 — Card Grid Emoji Tiles, Receipt Branding + Clean Dev Shutdown
 
