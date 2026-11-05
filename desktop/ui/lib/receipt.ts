@@ -52,6 +52,10 @@ export function receiptFromOrder(order: Order, opts: ReceiptFromOrderOptions = {
     }
   })
 
+  // Prefer the number embedded in the order payload (works even when the void
+  // belongs to a shift/page that is not loaded); fall back to the caller.
+  const replacesOrderNumber = opts.replacesOrderNumber ?? order.voidedOrder?.orderNumber
+
   return {
     ticket: "customer",
     order: {
@@ -60,7 +64,7 @@ export function receiptFromOrder(order: Order, opts: ReceiptFromOrderOptions = {
       mealType: order.mealType,
       createdAt: order.createdAt,
       paymentMethod: order.paymentMethod,
-      ...(opts.replacesOrderNumber != null ? { replacesOrderNumber: opts.replacesOrderNumber } : {}),
+      ...(replacesOrderNumber != null ? { replacesOrderNumber } : {}),
     },
     restaurant: { ...RESTAURANT_INFO },
     waiter: { name: order.User?.name ?? "—" },

@@ -14,7 +14,7 @@ import {
 } from "@/lib/api"
 import { useAuthStore } from "@/stores/auth"
 import { RESTAURANT_INFO } from "@/lib/receipt"
-import { useWaiterOrder } from "./WaiterOrderContext"
+import { resolveReplacementVoid, useWaiterOrder } from "./WaiterOrderContext"
 import WaiterMenuGrid from "./WaiterMenuGrid"
 
 function toReceiptItems(orderItems: OrderLineItem[]): ReceiptItem[] {
@@ -288,12 +288,11 @@ export function WaiterMenu() {
     setPlacing(true)
     setPlaceError(null)
     setStockShortfalls([])
-    // Replacement flow: link the new order to the targeted voided order
-    // (falls back to the oldest pending void when placing a normal order)
-    const replacementForId = replacementTargetId ?? voidedOrders[0]?.id
-    const replacesOrderNumber = replacementForId
-      ? voidedOrders.find((o) => o.id === replacementForId)?.orderNumber
-      : undefined
+    // Replacement flow: link only the void the waiter explicitly picked. A
+    // normal order must never be attached to a pending void.
+    const replacementVoid = resolveReplacementVoid(voidedOrders, replacementTargetId)
+    const replacementForId = replacementVoid?.id
+    const replacesOrderNumber = replacementVoid?.orderNumber
     try {
       const order = await createOrder({
         userId: user.id,
@@ -306,7 +305,13 @@ export function WaiterMenu() {
       }
       setReplacementTargetId(null)
       prefilledRef.current = null
-      const receipt = buildReceipt(order, orderItems, user.name, mealPeriod, replacesOrderNumber)
+      const receipt = buildReceipt(
+        order,
+        orderItems,
+        user.name,
+        mealPeriod,
+        order.voidedOrder?.orderNumber ?? replacesOrderNumber,
+      )
       await printBestEffort(receipt, "customer receipt")
       const kitchenReceipt = { ...receipt, ticket: "kitchen" as const }
       await printBestEffort(kitchenReceipt, "kitchen receipt")
@@ -349,10 +354,7 @@ export function WaiterMenu() {
     try {
       const count = await getOrderCount()
       // Mirror placeOrder's replacement resolution so preview == print
-      const replacementForId = replacementTargetId ?? voidedOrders[0]?.id
-      const replacesOrderNumber = replacementForId
-        ? voidedOrders.find((o) => o.id === replacementForId)?.orderNumber
-        : undefined
+      const replacesOrderNumber = resolveReplacementVoid(voidedOrders, replacementTargetId)?.orderNumber
       const receipt = buildPreviewReceipt(orderItems, user.name, mealPeriod ?? "", count + 1, replacesOrderNumber)
       const html = await previewReceipt(receipt)
       setPreviewHtml(html)

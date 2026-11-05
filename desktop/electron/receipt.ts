@@ -262,6 +262,9 @@ function plainTextLines(data: ReceiptData): Line[] {
   if (r.city) pushCenter(r.city);
   push(line);
   pushRow("Order #", String(data.order.number), true);
+  if (data.order.replacesOrderNumber != null) {
+    pushCenter(`** REPLACES ORDER #${data.order.replacesOrderNumber} **`, true);
+  }
   if (data.isReprint) pushCenter("** CUSTOMER COPY **", true, H_ITEM);
   pushRow("Waiter", data.waiter.name);
   pushRow("Date", formatDate(data.order.createdAt));

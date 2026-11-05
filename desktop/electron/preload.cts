@@ -151,6 +151,8 @@ electron.contextBridge.exposeInMainWorld("electron", {
     getAll: (orderNumber?: number) => electron.ipcRenderer.invoke("order:get-all", orderNumber),
     getCount: () => electron.ipcRenderer.invoke("order:get-count"),
     getUnpaidCount: () => electron.ipcRenderer.invoke("order:get-unpaid-count"),
+    getPendingVoids: (userId: string) =>
+      electron.ipcRenderer.invoke("order:get-pending-voids", userId),
     void: (orderId: string, data: any) => electron.ipcRenderer.invoke("order:void", orderId, data),
     updatePayment: (orderId: string, data: any) =>
       electron.ipcRenderer.invoke("order:update-payment", orderId, data),

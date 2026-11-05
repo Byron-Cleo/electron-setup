@@ -43,10 +43,9 @@ function VoidOrdersDialog({ open, onOpenChange }: Props) {
   const { voidedOrders, setReplacementTargetId } = useWaiterOrder()
   const [pickedId, setPickedId] = useState<string | null>(null)
 
-  // Derived: fall back to the oldest pending void unless the waiter picked one
-  // explicitly; the pick is cleared on close so each open starts from the oldest
-  const selectedId =
-    pickedId && voidedOrders.some((o) => o.id === pickedId) ? pickedId : voidedOrders[0]?.id ?? null
+  // Require an explicit pick: defaulting to the oldest void risked linking the
+  // wrong replacement. The pick is cleared on close.
+  const selectedId = pickedId && voidedOrders.some((o) => o.id === pickedId) ? pickedId : null
 
   function handleOpenChange(next: boolean) {
     if (!next) setPickedId(null)
@@ -71,7 +70,7 @@ function VoidOrdersDialog({ open, onOpenChange }: Props) {
             Replace Voided Orders
           </DialogTitle>
           <DialogDescription>
-            Select the voided order to remake — the oldest is pre-selected.
+            Select the voided order to remake.
           </DialogDescription>
         </DialogHeader>
 

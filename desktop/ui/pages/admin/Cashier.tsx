@@ -951,9 +951,11 @@ function OrdersView({ shiftType, operationDay }: { shiftType?: string; operation
     setPrintingOrderId(order.id)
     setPrintNotice("")
     try {
-      const replacesOrderNumber = order.voidedOrderId
-        ? orders.find((o) => o.id === order.voidedOrderId)?.orderNumber
-        : undefined
+      const replacesOrderNumber =
+        order.voidedOrder?.orderNumber ??
+        (order.voidedOrderId
+          ? orders.find((o) => o.id === order.voidedOrderId)?.orderNumber
+          : undefined)
       const receipt = receiptFromOrder(order, { isReprint: true, replacesOrderNumber })
       const result = await printReceipt(receipt)
       if (result.skipped) {

@@ -182,6 +182,8 @@ interface Order {
   voidedAt: string | null;
   voidedById: string | null;
   voidedOrderId: string | null;
+  /** The voided order this one replaces, when linked. */
+  voidedOrder?: { id: string; orderNumber: number } | null;
   paymentType: string | null;
   batchId: string | null;
   /** M-Pesa portion when paymentMethod = "mpesa-cash-partial"; null otherwise. */
@@ -1460,6 +1462,7 @@ interface ElectronAPI {
     getAll: (orderNumber?: number) => Promise<Order[]>;
     getCount: () => Promise<{ count: number }>;
     getUnpaidCount: () => Promise<{ count: number }>;
+    getPendingVoids: (userId: string) => Promise<Order[]>;
     void: (orderId: string, data: { voidedById: string; reason?: string }) => Promise<Order>;
     updatePayment: (orderId: string, data: { paymentMethod: "cash" | "mpesa" | "mpesa-cash-partial"; paymentType?: "SINGLE" | "BATCH"; batchId?: string; mpesaAmount?: number; cashAmount?: number }) => Promise<Order>;
     markUnpaid: (orderId: string, data: { acknowledgedById: string; customerId?: string }) => Promise<Order>;

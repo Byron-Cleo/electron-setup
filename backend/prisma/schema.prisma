@@ -160,6 +160,10 @@ model Order {
   voidedOrder            Order?      @relation("VoidedFrom", fields: [voidedOrderId], references: [id])
   replacementOrders      Order[]     @relation("VoidedFrom")
   Customer               Customer?   @relation(fields: [customerId], references: [id], onDelete: SetNull)
+
+  // One replacement per void. Postgres treats NULLs as distinct, so ordinary
+  // orders (no replacement link) are unaffected.
+  @@unique([voidedOrderId])
 }
 
 model OrderItem {
