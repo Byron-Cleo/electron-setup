@@ -1073,15 +1073,34 @@ export async function unwasteWastedBatch(
   })
 }
 
-export async function getVoidReport(date: string): Promise<VoidReportWaiter[]> {
+export async function getVoidReport(date: string, type?: string): Promise<VoidReportWaiter[]> {
   if (window.electron?.report?.getVoidReport) {
-    const data = await window.electron.report.getVoidReport(date) as { date: string; waiters: VoidReportWaiter[] }
+    const data = await window.electron.report.getVoidReport(date, type) as { date: string; waiters: VoidReportWaiter[] }
     return data.waiters
   }
+  const query = new URLSearchParams({ date })
+  if (type) query.set("type", type)
   const data = (await apiFetch(
-    `/reports/voids?date=${encodeURIComponent(date)}`
+    `/reports/voids?${query.toString()}`
   )) as { date: string; waiters: VoidReportWaiter[] }
   return data.waiters
+}
+
+export async function getCustomersOutstanding(params: {
+  type?: string
+  from?: string
+  to?: string
+  date?: string
+}): Promise<CustomersOutstandingReport> {
+  if (window.electron?.report?.getCustomersOutstanding) {
+    return window.electron.report.getCustomersOutstanding(params)
+  }
+  const query = new URLSearchParams()
+  if (params.type) query.set("type", params.type)
+  if (params.from) query.set("from", params.from)
+  if (params.to) query.set("to", params.to)
+  if (params.date) query.set("date", params.date)
+  return apiFetch(`/reports/outstanding?${query.toString()}`)
 }
 
 // ─── POS Printer Config ──────────────────────────────────────────────────────

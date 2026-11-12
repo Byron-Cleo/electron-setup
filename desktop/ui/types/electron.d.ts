@@ -900,7 +900,13 @@ interface Shift {
   autoClosedAt: string | null;
   orderCount?: number;
   voidCount?: number;
+  /** Non-void orders that are not paid yet. */
+  unpaidOrders?: number;
   revenue?: number;
+  /** Non-void order amount — paid + outstanding. Shown in the shift list. */
+  revenueTotal?: number;
+  /** Unpaid portion of revenueTotal. */
+  outstanding?: number;
   driftMinutes?: number | null;
 }
 
@@ -1025,6 +1031,43 @@ interface VoidReportWaiter {
   commonReasons: string[];
 }
 
+interface CustomerOutstandingRow {
+  customerId: string | null;
+  customerName: string;
+  phone: string | null;
+  orders: number;
+  outstanding: number;
+  lastOrderAt: string;
+}
+
+/** Unpaid order with no customer assigned — the cashier cannot reconcile it. */
+interface SystemMarkedRow {
+  waiterId: string;
+  waiterName: string;
+  orders: number;
+  outstanding: number;
+  lastOrderAt: string;
+}
+
+interface CustomersOutstandingReport {
+  shiftType: string | null;
+  from: string | null;
+  to: string | null;
+  totals: {
+    /** All unpaid non-void orders (customer-assigned + system marked). */
+    outstanding: number;
+    orders: number;
+    customers: number;
+    shifts: number;
+    customerOrders: number;
+    customerOutstanding: number;
+    unassignedOrders: number;
+    unassignedOutstanding: number;
+  };
+  customers: CustomerOutstandingRow[];
+  systemMarked: SystemMarkedRow[];
+}
+
 interface ShiftReportMeta {
   id: string;
   type: ShiftType;
@@ -1073,6 +1116,17 @@ interface ShiftRevenueEntry {
   total: number;
 }
 
+interface ShiftRevenueWithOutstandingEntry {
+  orders: number;
+  paid: number;
+  outstanding: number;
+  total: number;
+}
+
+interface ShiftRevenueWithOutstanding {
+  [mealType: string]: ShiftRevenueWithOutstandingEntry;
+}
+
 interface ShiftProduction {
   totalCost: number;
   totalSales: number;
@@ -1087,10 +1141,61 @@ interface ShiftUnassignedCarryOverBatch {
   unassigned: number;
 }
 
+interface ShiftSalesByDishAddOn {
+  name: string;
+  qty: number;
+  amount: number;
+}
+
+interface ShiftSalesByDishRow {
+  key: string;
+  menuId: string;
+  name: string;
+  portionId: string | null;
+  portionName: string | null;
+  unitPrice: number;
+  quantity: number;
+  addOns: ShiftSalesByDishAddOn[];
+  addOnsTotal: number;
+  paid: number;
+  outstanding: number;
+  total: number;
+  remaining: number | null;
+}
+
+interface ShiftSalesByDishTotals {
+  quantity: number;
+  paid: number;
+  outstanding: number;
+  total: number;
+}
+
+interface ShiftSalesByDishPeriod {
+  mealType: string;
+  rows: ShiftSalesByDishRow[];
+  totals: ShiftSalesByDishTotals;
+}
+
+interface ShiftSalesByDish {
+  periods: ShiftSalesByDishPeriod[];
+  totals: ShiftSalesByDishTotals;
+  reconciliation: {
+    paid: number;
+    outstanding: number;
+    total: number;
+    cash: number;
+    mpesa: number;
+    collected: number;
+    difference: number;
+  };
+}
+
 interface ShiftReport {
   shift: ShiftReportMeta;
   plateMovement: ShiftPlateMovementRow[];
   revenue: Record<string, ShiftRevenueEntry> & { total: number };
+  revenueWithOutstanding?: ShiftRevenueWithOutstanding;
+  salesByDish: ShiftSalesByDish;
   production: ShiftProduction;
   summary: {
     totalOrders: number;
@@ -1504,7 +1609,13 @@ interface ElectronAPI {
   report: {
     getShiftReport: (shiftId: string) => Promise<ShiftReport>;
     getWastedStock: () => Promise<WastedStock>;
-    getVoidReport: (date: string) => Promise<{ date: string; waiters: VoidReportWaiter[] }>;
+    getVoidReport: (date: string, type?: string) => Promise<{ date: string; waiters: VoidReportWaiter[] }>;
+    getCustomersOutstanding: (params: {
+      type?: string;
+      from?: string;
+      to?: string;
+      date?: string;
+    }) => Promise<CustomersOutstandingReport>;
   };
   shiftConfig: {
     getAll: () => Promise<ShiftConfig[]>;

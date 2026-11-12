@@ -14,6 +14,7 @@ import AdminKitchen from "./pages/admin/Kitchen"
 import AdminStore from "./pages/admin/Store"
 import AdminCashier from "./pages/admin/Cashier"
 import AdminReports from "./pages/admin/Reports"
+import AdminReportsII from "./pages/admin/ReportsII"
 import AdminCustomers from "./pages/admin/Customers"
 import CustomerDetail from "./pages/admin/CustomerDetail"
 import AdminManager from "./pages/admin/Manager"
@@ -166,6 +167,14 @@ function App() {
             element={
               <ProtectedRoute role={["admin", "manager"]}>
                 <AdminReports />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="reports-ii"
+            element={
+              <ProtectedRoute role={["admin", "manager"]}>
+                <AdminReportsII />
               </ProtectedRoute>
             }
           />

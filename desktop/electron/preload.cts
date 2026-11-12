@@ -198,7 +198,8 @@ electron.contextBridge.exposeInMainWorld("electron", {
   report: {
     getShiftReport: (shiftId: string) => electron.ipcRenderer.invoke("shift-report:get", shiftId),
     getWastedStock: () => electron.ipcRenderer.invoke("report:stock-wasted"),
-    getVoidReport: (date: string) => electron.ipcRenderer.invoke("report:void", date),
+    getVoidReport: (date: string, type?: string) => electron.ipcRenderer.invoke("report:void", date, type),
+    getCustomersOutstanding: (params: any) => electron.ipcRenderer.invoke("report:customers-outstanding", params),
   },
   shiftConfig: {
     getAll: () => electron.ipcRenderer.invoke("shift-config:get-all"),

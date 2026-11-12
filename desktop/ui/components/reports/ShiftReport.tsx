@@ -529,8 +529,17 @@ function ShiftReportView({ report }: Props) {
                           )}
                         </td>
                         <td className="px-3 py-2 text-center text-sm font-semibold tabular-nums bg-yellow-100">{row.openingPlates}</td>
-                        {/* Direct-sale and keyed items never cook — "—" (not 0) says "not applicable". */}
-                        <td className="px-3 py-2 text-center text-sm font-semibold tabular-nums">{row.isDirectSale || row.sellingMode === "KEYED" ? "—" : row.platesCooked}</td>
+                        {/* Show the plates kitchen actually produced whenever
+                            there were any (some direct-sale items, e.g. tea,
+                            are still produced from a kitchen supply). "—" only
+                            when the item genuinely never cooks. */}
+                        <td className="px-3 py-2 text-center text-sm font-semibold tabular-nums">
+                          {row.platesCooked > 0
+                            ? row.platesCooked
+                            : row.isDirectSale || row.sellingMode === "KEYED"
+                              ? "—"
+                              : row.platesCooked}
+                        </td>
                         {/* Received = direct-sale top-ups or a keyed supply's net movement. */}
                         <td className="px-3 py-2 text-center text-sm font-semibold tabular-nums bg-blue-100 text-blue-900">
                           {row.sellingMode === "KEYED"

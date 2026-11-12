@@ -1,32 +1,54 @@
 ## Platform
 
-frontend + electron + backend
+frontend + backend
 
 ## Status
 
-Complete
+In Progress
 
 ## Goals
 
-- **Void card** — a manager void raises a red `VOID` card on the original waiter's POS, without a re-login
-- **Explicit replacement** — the waiter picks the void; an order is never auto-linked to "the oldest void"
-- **One-to-one link** — `Order.voidedOrderId` is set once, guarded by the API and a DB unique index
-- **Receipt audit** — HTML + thermal receipts print `** REPLACES ORDER #N **`
-- **No invalid transitions** — a void cannot be paid; a paid order cannot be voided
+- Add a separate **Reports-II** sidebar tab at `/admin/reports-ii` that renders the new shift-report UI while the existing **Reports** tab stays unchanged for side-by-side comparison.
+- Include both **Shift Report** and **Waiters Report** in Reports-II, mirroring the current Reports page.
+- Replace the plate-movement section in the new shift report with a period-tabbed **Sales by Dish** table: one row per dish/portion, showing Qty, Unit Price, Add-ons, Paid, Outstanding, and Total.
+- Include charged starch/vegetable prices in each dish line using the same math as the Cashier/orders path; free sides add 0.
+- Keep unassigned carry-over/outgoing as a separate **Stock Handoff** card.
+- Reconcile the report exactly: paid = existing revenue; outstanding = `payments.unpaid.total`; collected = cash + M-Pesa; difference = 0.
+- Skip print/PDF in this iteration; focus on the exact on-screen report.
+- Fix `ShiftCloseDialog` to scope by the shift's own `orders` (`shiftId`) instead of `operationDay`.
 
 ## Notes
 
-- **Root cause of the "consumed card"** — `WaiterMenu.tsx` auto-selected `replacementTargetId ?? voidedOrders[0]?.id`. A normal order then linked to the oldest void, removed it from the list, and stamped the wrong replacement number. The fallback is gone; only `resolveReplacementVoid(voidedOrders, replacementTargetId)` can link.
-- **Stale/absent card** — pending voids now come from the new `GET /orders/pending-voids?userId=...`, refreshed on `order.voided` / `order.created` / `order.paid` / `shift.opened` / `shift.closed`, with a 15 s poll fallback and a visible error + Retry.
-- **Midnight shifts** — the old calendar-day filter was removed; the server scopes by `resolveCurrentShift()` and `shiftId`, so a night shift crossing midnight keeps its card.
-- **Persisted target** — `replacementTargetId` is saved with the cart in `STORAGE_KEY`; a target that is no longer pending is cleared when the fetch response arrives (not via a render effect).
-- **Guards** — `POST /orders` rejects another waiter's void (403), a different shift (400), an already-replaced void (409), and a paid target (400); `PATCH /:id/payment` rejects a void; `POST /:id/void` rejects a paid order. `@@unique([voidedOrderId])` plus the P2002 catch back the one-to-one rule.
-- **Receipt paths** — `receipt.ts` `plainTextLines` (thermal) and `receiptTemplate.ts` `stationBody` (HTML) both print the replacement line; `Cashier.tsx` reprint and `lib/receipt.ts` prefer `order.voidedOrder?.orderNumber`.
-- **Historical data** — the local `eraevadb` had 10 duplicate `voidedOrderId` groups. Kept the earliest link per void, nulled 12 extras (204 links remain, zero duplicates), then applied `Order_voidedOrderId_key`. Pre-change dump: `/tmp/eraevadb-pre-void-tests.dump`.
-- **Tests run on `eraevadb`** — operator instruction. Backend 51/51 (new `void-replacement.test.ts` 14), frontend 24/24 (new helper test 4). `tsc -b` clean; no new lint issues (the one `any` at `backend/routes/orders.ts:564` is pre-existing).
-- **Still open** — the installed `.exe` terminals keep their own bundle; `npm run build:win` (on Windows) is required before waiters see the card/receipt changes.
+- **Old report is the baseline** — `Reports.tsx`, `ShiftReport.tsx`, and the close-dialog report/print remain unchanged; Reports-II is the new sandbox.
+- **No schema change** — `salesByDish` is computed from existing `OrderItem` relations (`Starch`, `Vegetable`, `Portion`).
+- **Additive API** — `GET /api/reports/shift/:id` gains a `salesByDish` object; existing fields and old UI are untouched.
+- **Line math** — `OrderItem.price` is the portion-aware base unit price; add-ons are `Starch.price + Vegetable.price` per unit × qty, with the same self-link/category guards as `orders.ts:298-305`. Portion prices are already in the unit price and must not be added again.
+- **Grouping** — key is `menuId + portionId + OrderItem.price`; 1pc/2pc portions and any mid-shift price change stay separate rows.
+- **Status split** — non-void orders only; `isPaid` rows feed Paid, `!isPaid` rows feed Outstanding. Voids are excluded.
+- **Periods** — group by `Order.mealType`; only periods with sales appear, ordered `BREAKFAST, LUNCH, DINNER, PACKAGE, BEVERAGE`.
+- **Known drift being replaced** — old Plate Movement derives from plate factors (`factorForServing × qty` + pre-system), so plate × price ≠ money (today's DAY shift: 900.5 plates vs 799 servings; Chapati 157 vs 90; phantom +2,883). Sales by Dish uses actual line money instead.
+- **Validation target** — DAY shift `f6e69ae6-b6df-44fe-a83f-fcabcd83d96a` on 2026-11-06: paid 124,560; outstanding 25,110; total 149,670; cash 31,830 + M-Pesa 92,730 = 124,560; difference 0.
+- **Print** — intentionally skipped this iteration; old report keeps its print/preview. New print templates are a follow-up.
+- **Close dialog fix** — `ShiftCloseDialog.tsx` uses `liveShift.orders` directly; `GET /shifts/:id` already scopes `orders` by `shiftId`, so the `operationDay` filter (which drops night-shift orders after midnight) is removed.
+- **Deployment** — backend changed: `npm run build --prefix backend` + `schtasks /run /tn pos-backend-restart` + `/health`; frontend: `npm run build` then `npm run build:web -- --server same-origin`. No `db:sync` for this feature.
+- **Local DB void-link reconcile (2026-11-12)** — restored a fresh prod snapshot into local `eraevadb` (9,816 orders / 14,722 OrderItems / 52 shifts). `db:sync` is blocked by `@@unique([voidedOrderId])` (`schema.prisma:166`) until duplicate links are gone, so links were cleaned first (earliest live replacement kept, stale links on already-voided orders nulled) → then `prisma db push --accept-data-loss` added `Order_voidedOrderId_key` (0 duplicates verified first). Drift now empty.
+- **Reconcile script (2026-11-12)** — `backend/scripts/reconcile-void-links.ts` (`npm run db:reconcile-voids`) makes that cleanup repeatable and safe: dry-run by default, `--apply` writes inside one transaction, refuses any DB other than `eraevadb`, and **aborts without writing** when a receipt has more than one live replacement (ambiguous → human decision). Only pointers are nulled — orders, items, payments and void reasons are never touched. Run locally it found **2 stale links** (replacements that were themselves voided) and cleared them → **340 links · 0 stale · 0 orphan · 0 duplicate groups**; a second run reports "Nothing to do" (idempotent).
+- **Production still untouched (deferred to this deploy)** — prod runs the pre-fix build. Deploy order: `ops:snapshot` (backup) → pull `restaurant-build` → build backend → deploy **without** `-SyncDb` → run the reconcile script (dry-run, then `--apply`) → `db:sync` to add `Order_voidedOrderId_key` → restart → `/health` → `build:web -- --server same-origin` → build the Windows `.exe`.
+- **Reports-II scope completed** — Waiters + Customers' Outstanding reports follow the Shift Report pattern (card → DAY/NIGHT → last-7-days list → detail) with Back buttons to the 3-card home; the 7-day lists carry Date / Orders / **Unpaid Orders** / Outstanding / Revenue; the Customers' Outstanding detail splits **customer-assigned unpaid orders** (per customer, largest → smallest) from **system-marked unassigned unpaid orders** (traced by the waiter who served them), with a footer comparing customer orders vs system-captured unpaid vs system marked so the two always reconcile to the shift outstanding.
+- Ref: `context/fix-plan/reports-ii-sales-by-dish.md`
 
 ## History
+
+### frontend + backend - 2026-11-12 — Reports-II Sales by Dish, Waiters/Customers Outstanding, Void-Replacement Reconcile
+
+- **Sales by Dish replaces Plate Movement** — period-tabbed (BREAKFAST/LUNCH/DINNER/PACKAGE/BEVERAGE) one-row-per-dish/portion table with Qty, Unit Price, Add-ons, Paid, Outstanding and Total; charged starch/vegetable prices folded into the line, free sides add 0. Plate Movement survives as a tab inside the same table. Cooked column now shows **actual plates produced** (`platesActual`, falling back to `platesExpected`) instead of the plate-factor estimate.
+- **Shift list revenue** — `GET /api/shifts` now returns `revenueTotal` (paid + outstanding) and `outstanding`; the shift-list Revenue column shows the total and the footer sums it.
+- **Waiters Report** — DAY/NIGHT filter on `GET /api/reports/voids`, attributed by the shift's `operationDay` (UTC-midnight range) instead of `createdAt`, so a night shift crossing midnight stays on one report date; waiters sorted by `totalOrders` desc, then name.
+- **Customers' Outstanding Report** — `GET /api/reports/outstanding` groups unpaid non-void orders by customer (sorted orders desc → outstanding desc → name) and **separates system-marked orders**: unpaid orders with no customer, traced by the waiter who served them (count, amount, last order), biggest exposure first. Totals expose `customerOrders` / `customerOutstanding` / `unassignedOrders` / `unassignedOutstanding` so the footer can compare customer orders vs system-captured unpaid vs system marked and always reconcile to the shift outstanding.
+- **3-level report flow** — Waiters and Customers' Outstanding now follow the Shift Report pattern: home card → DAY/NIGHT cards → last-7-days list → full report, with contextual Back buttons; the Shift Report's DAY/NIGHT page gained a Back button to the 3-card home.
+- **Unpaid Orders column** — the shift list aggregation counts non-void unpaid orders, surfaced as a column on the outstanding report's 7-day list.
+- **Void-replacement reconcile script** — `backend/scripts/reconcile-void-links.ts` (dry-run by default, `--apply` to write, refuses any DB other than `eraevadb`, aborts on a receipt with more than one live replacement, nulls pointers only). Local run cleared 2 stale links (replacements that were themselves voided) → 340 links, 0 stale, 0 orphan, 0 duplicate groups; second run is a no-op.
+- **Checks** — backend `tsc --noEmit`, frontend `tsc -b`, scoped ESLint on every changed file, `npm run build`, `npm run build:web -- --server same-origin`, `npm run build --prefix backend` all green; browser-verified end to end (card → types → list → detail → Back, DAY/NIGHT totals, customer ordering, system-marked section).
 
 ### frontend + electron + backend - 2026-11-05 — Void Replacement Flow
 
