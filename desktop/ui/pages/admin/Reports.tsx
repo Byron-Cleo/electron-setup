@@ -487,15 +487,19 @@ const voidColumns = [
   { label: "Common Reasons", key: "commonReasons", align: "left" as const },
 ]
 
-function WaitersReportSection() {
-  const [date, setDate] = useState<Date | null>(todayStart())
+interface WaitersReportDetailProps {
+  date: string
+  shiftType: string
+  onBack?: () => void
+  title?: string
+}
+
+export function WaitersReportDetail({ date, shiftType, onBack, title }: WaitersReportDetailProps) {
   const [voidWaiters, setVoidWaiters] = useState<VoidReportWaiter[]>([])
   const [voidError, setVoidError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
 
   useEffect(() => {
-    if (!date) return
-    const dateKeyValue = dateKey(date)
     let cancelled = false
 
     async function loadVoidReport() {
@@ -503,7 +507,7 @@ function WaitersReportSection() {
       setVoidError(null)
       setVoidWaiters([])
       try {
-        const waiters = await getVoidReport(dateKeyValue)
+        const waiters = await getVoidReport(date, shiftType)
         if (cancelled) return
         setVoidWaiters(waiters)
       } catch (err) {
@@ -519,7 +523,7 @@ function WaitersReportSection() {
     return () => {
       cancelled = true
     }
-  }, [date])
+  }, [date, shiftType])
 
   function renderVoidCell(w: VoidReportWaiter, col: { key: string }) {
     switch (col.key) {
@@ -561,20 +565,16 @@ function WaitersReportSection() {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3 print:hidden">
+        {onBack ? <BackButton onClick={onBack} /> : <span />}
         <Button variant="outline" onClick={() => window.print()}>
           <Printer className="h-4 w-4" />
           Print / Export PDF
         </Button>
       </div>
 
-      <Card className="print:hidden">
-        <CardContent className="flex flex-wrap items-center gap-3 p-4">
-          <div className="flex items-center gap-2">
-            <CalendarDays className="h-4 w-4 text-admin-muted" />
-            <DatePicker value={date} onChange={setDate} placeholder="Select date" />
-          </div>
-        </CardContent>
-      </Card>
+      {title && (
+        <Heading as="h2" className="text-admin-header-text text-center">{title}</Heading>
+      )}
 
       {voidError ? (
         <Card className="border-amber-300 bg-amber-50/50">
@@ -593,9 +593,41 @@ function WaitersReportSection() {
           data={voidWaiters}
           renderCell={renderVoidCell}
           keyExtractor={(w) => w.waiterId}
-          emptyMessage={loading ? "Loading report..." : "No orders recorded for this date. Waiter report will appear here once orders are placed."}
+          emptyMessage={loading ? "Loading report..." : `No ${shiftType} orders recorded for this date. Waiter report will appear here once orders are placed.`}
         />
       )}
+    </div>
+  )
+}
+
+export function WaitersReportSection() {
+  const [date, setDate] = useState<Date | null>(() => todayStart())
+  const [shiftType, setShiftType] = useState<string>("DAY")
+
+  return (
+    <div className="space-y-4">
+      <Card className="print:hidden">
+        <CardContent className="flex flex-wrap items-center gap-3 p-4">
+          <div className="flex items-center gap-1 rounded-lg border p-1">
+            {["DAY", "NIGHT"].map((type) => (
+              <Button
+                key={type}
+                size="sm"
+                variant={shiftType === type ? "default" : "ghost"}
+                onClick={() => setShiftType(type)}
+              >
+                {type}
+              </Button>
+            ))}
+          </div>
+          <div className="flex items-center gap-2">
+            <CalendarDays className="h-4 w-4 text-admin-muted" />
+            <DatePicker value={date} onChange={setDate} placeholder="Select date" />
+          </div>
+        </CardContent>
+      </Card>
+
+      {date && <WaitersReportDetail date={dateKey(date)} shiftType={shiftType} />}
     </div>
   )
 }

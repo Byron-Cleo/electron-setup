@@ -15,6 +15,7 @@
     "seed:categories": "tsx db/seed-categories.ts",
     "dump:categories": "tsx db/dump-categories.ts",
     "db:create-admin": "tsx db/create-admin.ts",
+    "db:reconcile-voids": "tsx scripts/reconcile-void-links.ts",
     "build": "npm run db:generate && tsc",
     "start": "node dist/index.js",
     "test": "vitest run",

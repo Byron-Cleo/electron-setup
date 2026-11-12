@@ -302,9 +302,24 @@ export function registerShiftHandlers() {
 export function registerReportHandlers() {
   ipcMain.handle("shift-report:get", async (_event, shiftId: string) => apiFetch(`/reports/shift/${shiftId}`));
   ipcMain.handle("report:stock-wasted", async () => apiFetch("/stock/wasted"));
-  ipcMain.handle("report:void", async (_event, date: string) =>
-    apiFetch(`/reports/voids?date=${encodeURIComponent(date)}`)
-  );
+  ipcMain.handle("report:void", async (_event, date: string, type?: string) => {
+    const query = new URLSearchParams({ date });
+    if (type) query.set("type", type);
+    return apiFetch(`/reports/voids?${query.toString()}`);
+  });
+  ipcMain.handle("report:customers-outstanding", async (_event, params: {
+    type?: string;
+    from?: string;
+    to?: string;
+    date?: string;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.type) query.set("type", params.type);
+    if (params?.from) query.set("from", params.from);
+    if (params?.to) query.set("to", params.to);
+    if (params?.date) query.set("date", params.date);
+    return apiFetch(`/reports/outstanding?${query.toString()}`);
+  });
 }
 
 export function registerShiftConfigHandlers() {

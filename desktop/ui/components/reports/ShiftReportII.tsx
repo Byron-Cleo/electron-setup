@@ -175,23 +175,7 @@ function ShiftReportIIView({ report }: Props) {
             </p>
           </CardContent>
         </Card>
-      
-          <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-base">Plate Movement</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <p className="text-xs text-admin-muted">Plate Movement Overview</p>
-              <div className="space-y-2">
-                {report.plateMovement.map((item) => (
-                  <div key={item.menuId} className="flex items-center gap-2">
-                    <span className="font-medium">{item.menuName}</span>
-                    <span className="text-xs text-gray-500">(Plates: {item.platesCooked} cooked, {item.platesReceived} received, {item.platesSold} sold)</span>
-                  </div>
-                ))}
-              </div>
-            </CardContent>
-          </Card></div>
+      </div>
 
       {/* Shift metadata */}
       <Card>
@@ -286,10 +270,6 @@ function ShiftReportIIView({ report }: Props) {
         </CardContent>
       </Card>
 
-      {report.salesByDish && <SalesByDish data={report.salesByDish} />}
-
-      <StockHandoff report={report} />
-
       <div className="grid gap-4 lg:grid-cols-2">
         {/* Revenue by meal period */}
         <Card>
@@ -374,6 +354,10 @@ function ShiftReportIIView({ report }: Props) {
           </CardContent>
         </Card>
       </div>
+
+      {report.salesByDish && <SalesByDish report={report} />}
+
+      <StockHandoff report={report} />
 
       {/* Payment Reconciliation */}
       {payments && (

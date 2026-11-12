@@ -2,6 +2,7 @@ import { Router } from "express";
 import prisma from "../db/db.js";
 import { computeShiftUnassignedBatches } from "./shiftCarryOver.js";
 import { round2, factorForServing, ACCOMPANIMENT_PLATES_PER_SERVING } from "../pools.js";
+import { aggregateSalesByDish } from "../salesByDish.js";
 
 const router = Router();
 
@@ -79,7 +80,13 @@ router.get("/shift/:id", async (req, res) => {
         shiftId: shift.id,
       },
       include: {
-        OrderItem: true,
+        OrderItem: {
+          include: {
+            Starch: { select: { id: true, name: true, price: true, category: true, linkedMenuId: true } },
+            Vegetable: { select: { id: true, name: true, price: true, category: true, linkedMenuId: true } },
+            Portion: { select: { id: true, name: true, price: true, category: true } },
+          },
+        },
         User: { select: { name: true } },
       },
     });
@@ -101,6 +108,39 @@ router.get("/shift/:id", async (req, res) => {
       }
       revenueByMealType[mealType].orders += 1;
       revenueByMealType[mealType].total += Number(order.totalPrice);
+    }
+
+    // Revenue including outstanding. `revenue` above is paid-only (it feeds the
+    // old report's "System Revenue (Paid Only)" line and the production cost
+    // maths), but the Reports-II revenue column shows the SAME orders the
+    // Orders tile counts, so its amount must include the unpaid ones instead
+    // of silently dropping them. The unpaid part is broken out per period so
+    // nothing is hidden.
+    const revenueWithOutstandingByMealType: Record<string, { orders: number; paid: number; outstanding: number; total: number }> = {};
+    const revenueWithOutstandingTotals = { orders: 0, paid: 0, outstanding: 0, total: 0 };
+
+    for (const order of activeOrders) {
+      const mealType = order.mealType;
+      if (!revenueWithOutstandingByMealType[mealType]) {
+        revenueWithOutstandingByMealType[mealType] = { orders: 0, paid: 0, outstanding: 0, total: 0 };
+      }
+      const entry = revenueWithOutstandingByMealType[mealType];
+      const amount = Number(order.totalPrice);
+      entry.orders += 1;
+      entry.total = round2(entry.total + amount);
+      if (order.isPaid) {
+        entry.paid = round2(entry.paid + amount);
+      } else {
+        entry.outstanding = round2(entry.outstanding + amount);
+      }
+
+      revenueWithOutstandingTotals.orders += 1;
+      revenueWithOutstandingTotals.total = round2(revenueWithOutstandingTotals.total + amount);
+      if (order.isPaid) {
+        revenueWithOutstandingTotals.paid = round2(revenueWithOutstandingTotals.paid + amount);
+      } else {
+        revenueWithOutstandingTotals.outstanding = round2(revenueWithOutstandingTotals.outstanding + amount);
+      }
     }
 
     // Calculate production cost
@@ -154,6 +194,34 @@ router.get("/shift/:id", async (req, res) => {
       mpesaVariance: declaredMpesa !== null ? declaredMpesa - mpesaTotal : null,
     };
 
+    // Sales by Dish is derived from the SAME non-void orders the revenue above
+    // comes from. It adds the charged starch/vegetable prices (which are not
+    // stored on OrderItem.price) and splits each line into paid / outstanding.
+    // Menu metadata lets package/beverage lines stay in their own tabs and
+    // cooked food from those orders fall back to the order-time meal period.
+    const salesMenus = await prisma.menu.findMany({
+      select: {
+        id: true,
+        name: true,
+        category: true,
+        price: true,
+        stock: true,
+        isAvailable: true,
+        MenuMealType: { select: { mealType: true } },
+      },
+    });
+    const salesByDish = aggregateSalesByDish(
+      dayOrders,
+      {
+        cash: cashTotal,
+        mpesa: mpesaTotal,
+      },
+      salesMenus.map((menu) => ({
+        ...menu,
+        mealTypes: menu.MenuMealType.map((entry) => entry.mealType),
+      })),
+    );
+
     // Core cooking records: within the shift's effective window, so drift-period
     // cooking stays with the extending shift instead of leaking to the next one
     const cookingRecords = await prisma.cookingRecord.findMany({
@@ -175,24 +243,50 @@ router.get("/shift/:id", async (req, res) => {
     // variance/margin stay consistent with the zero cost basis until real
     // costing lands later.
 
-    // Aggregate plates cooked per menu item from splits
+    // Aggregate plates cooked per menu item. Kitchen production records the
+    // produced amount on the BATCH (platesActual, falling back to
+    // platesExpected); the per-dish split (platesAllocated) is only filled in
+    // when the batch is explicitly allocated. Most batches have no split, so
+    // reading splits alone reported "Cooked 0" for food that was actually
+    // produced. Resolve each batch's linked dishes once, then attribute:
+    //   - SHARED: the whole pool output is mirrored onto every linked dish
+    //     (totals dedupe the mirrors).
+    //   - ALLOCATED: use the per-dish split when present; otherwise attribute
+    //     to the single linked dish (an allocated supply is one dish's own
+    //     plates, so this is unambiguous when it feeds exactly one dish).
     const platesCookedByMenu = new Map<string, number>();
+    const supplyIdsWithRecords = [...new Set(cookingRecords.map((r) => r.stockSupplyId))];
+    const menusBySupply = new Map<string, string[]>();
+    if (supplyIdsWithRecords.length > 0) {
+      const links = await prisma.stockSupplyMenu.findMany({
+        where: { stockSupplyId: { in: supplyIdsWithRecords } },
+        select: { stockSupplyId: true, menuId: true },
+      });
+      for (const link of links) {
+        const list = menusBySupply.get(link.stockSupplyId) ?? [];
+        list.push(link.menuId);
+        menusBySupply.set(link.stockSupplyId, list);
+      }
+    }
+    // Frozen engine per supply, from the batches themselves (the snapshot's
+    // sellingMode defaults to ALLOCATED and is not reliable for this).
+    const recordModeBySupply = new Map<string, string>();
     // Go-live pre-system sales: ALLOCATED batches carry a per-dish figure on
     // each split; SHARED batches carry one batch-level figure per pool, which
     // must be counted once per supply (not once per mirrored dish) — so it is
     // tracked by supply and folded onto the pool's first (non-mirror) row.
     const preSoldByMenu = new Map<string, number>();
     const preSoldBySupply = new Map<string, number>();
+    const addCooked = (menuId: string, plates: number) => {
+      if (plates <= 0) return;
+      platesCookedByMenu.set(menuId, round2((platesCookedByMenu.get(menuId) ?? 0) + plates));
+    };
     for (const record of cookingRecords) {
-      for (const crm of record.cookingRecordMenus) {
-        const plates = Number(crm.platesAllocated);
-        platesCookedByMenu.set(crm.menuId, (platesCookedByMenu.get(crm.menuId) ?? 0) + plates);
-        const pre = Number(crm.platesPreSystemSold ?? 0);
-        if (pre > 0) {
-          preSoldByMenu.set(crm.menuId, round2((preSoldByMenu.get(crm.menuId) ?? 0) + pre));
-        }
-      }
+      recordModeBySupply.set(record.stockSupplyId, record.sellingMode);
+      const produced = round2(Number(record.platesActual ?? record.platesExpected));
+      const linkedMenus = menusBySupply.get(record.stockSupplyId) ?? [];
       if (record.sellingMode === "SHARED") {
+        for (const menuId of linkedMenus) addCooked(menuId, produced);
         const pre = Number(record.platesPreSystemSold ?? 0);
         if (pre > 0) {
           preSoldBySupply.set(
@@ -200,6 +294,17 @@ router.get("/shift/:id", async (req, res) => {
             round2((preSoldBySupply.get(record.stockSupplyId) ?? 0) + pre),
           );
         }
+        continue;
+      }
+      for (const crm of record.cookingRecordMenus) {
+        addCooked(crm.menuId, Number(crm.platesAllocated));
+        const pre = Number(crm.platesPreSystemSold ?? 0);
+        if (pre > 0) {
+          preSoldByMenu.set(crm.menuId, round2((preSoldByMenu.get(crm.menuId) ?? 0) + pre));
+        }
+      }
+      if (record.cookingRecordMenus.length === 0 && linkedMenus.length === 1) {
+        addCooked(linkedMenus[0], produced);
       }
     }
 
@@ -387,18 +492,32 @@ router.get("/shift/:id", async (req, res) => {
     // supply is the same shape of shared pool (one hand-keyed amount feeding
     // every dish), so it is deduped identically.
     const sharedSupplyByMenu = new Map<string, string>();
+    // The snapshot's sellingMode defaults to ALLOCATED (shift auto-creation
+    // never stamps it), so it cannot be trusted to detect a shared pool. Use
+    // the engine frozen onto this shift's batches; when a supply produced
+    // nothing this shift, keep the snapshot's value rather than the supply's
+    // CURRENT mode (which may have changed since the shift ran).
+    const effectiveModeByMenu = new Map<string, string>();
     const supplyLinks = await prisma.stockSupplyMenu.findMany({
       where: { menuId: { in: plateMovementAll.map((r) => r.menuId) } },
       select: { menuId: true, stockSupplyId: true },
     });
     for (const link of supplyLinks) {
-      if (!sharedSupplyByMenu.has(link.menuId)) sharedSupplyByMenu.set(link.menuId, link.stockSupplyId);
+      if (sharedSupplyByMenu.has(link.menuId)) continue;
+      sharedSupplyByMenu.set(link.menuId, link.stockSupplyId);
+      const mode = recordModeBySupply.get(link.stockSupplyId);
+      if (mode) effectiveModeByMenu.set(link.menuId, mode);
     }
     const countedSharedPools = new Set<string>();
-    const plateMovementDeduped = plateMovementAll.map((row) => {
-      if (row.sellingMode !== "SHARED" && row.sellingMode !== "KEYED") {
-        return { ...row, isSharedMirror: false };
-      }
+    const plateMovementDeduped = plateMovementAll
+      .map((row) => {
+        // Direct-sale items are their own ledger, never a shared mirror.
+        const effectiveMode = row.isDirectSale
+          ? "ALLOCATED"
+          : (effectiveModeByMenu.get(row.menuId) ?? row.sellingMode);
+        if (effectiveMode !== "SHARED" && effectiveMode !== "KEYED") {
+          return { ...row, isSharedMirror: false };
+        }
       const supplyId = sharedSupplyByMenu.get(row.menuId) ?? row.menuId;
       const first = !countedSharedPools.has(supplyId);
       countedSharedPools.add(supplyId);
@@ -427,7 +546,16 @@ router.get("/shift/:id", async (req, res) => {
         }
       }
       return { ...row, isSharedMirror: !first };
-    });
+      })
+      // A shared mirror with no movement of its own adds nothing to show —
+      // the pool's produced plates already appear on the primary dish row.
+      .filter(
+        (row) =>
+          !row.isSharedMirror ||
+          row.platesSold !== 0 ||
+          row.platesReceived !== 0 ||
+          row.platesWasted !== 0,
+      );
 
     // Calculate drift
     const driftMinutes = shift.autoClosedAt
@@ -554,6 +682,11 @@ router.get("/shift/:id", async (req, res) => {
         ...revenueByMealType,
         total: totalSales,
       },
+      revenueWithOutstanding: {
+        ...revenueWithOutstandingByMealType,
+        total: revenueWithOutstandingTotals,
+      },
+      salesByDish,
       production: {
         totalCost: 0,
         totalSales,
@@ -580,29 +713,34 @@ router.get("/shift/:id", async (req, res) => {
   }
 });
 
-// GET /api/reports/voids?date=YYYY-MM-DD - Void summary by waiter
+// GET /api/reports/voids?date=YYYY-MM-DD&type=DAY|NIGHT - Void summary by waiter
 router.get("/voids", async (req, res) => {
-  const { date } = req.query;
+  const { date, type } = req.query;
 
   if (!date) {
     return res.status(400).json({ error: "date query parameter is required (YYYY-MM-DD)" });
   }
 
-  const targetDate = new Date(date as string);
-  if (isNaN(targetDate.getTime())) {
+  // Attribute orders the same way the shift report does: by the shift's
+  // operationDay (UTC-midnight @db.Date), not by createdAt. A NIGHT shift that
+  // runs past midnight therefore keeps all of its orders on one report date.
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(date));
+  if (!match) {
     return res.status(400).json({ error: "Invalid date format. Use YYYY-MM-DD" });
   }
-
-  const startOfDay = new Date(targetDate);
-  startOfDay.setHours(0, 0, 0, 0);
-  const endOfDay = new Date(targetDate);
-  endOfDay.setHours(23, 59, 59, 999);
+  const [, year, month, day] = match.map(Number);
+  const dayStart = new Date(Date.UTC(year, month - 1, day));
+  const dayEnd = new Date(Date.UTC(year, month - 1, day + 1));
+  const targetDate = new Date(Date.UTC(year, month - 1, day));
 
   try {
-    // Get all orders for the day
+    // Get all orders for the day, optionally scoped to one shift type.
     const orders = await prisma.order.findMany({
       where: {
-        createdAt: { gte: startOfDay, lte: endOfDay },
+        shift: {
+          operationDay: { gte: dayStart, lt: dayEnd },
+          ...(type ? { type: String(type) } : {}),
+        },
       },
       include: {
         User: { select: { id: true, name: true } },
@@ -650,21 +788,225 @@ router.get("/voids", async (req, res) => {
       }
     }
 
-    const waiters = Array.from(waiterStats.entries()).map(([id, stats]) => ({
-      waiterId: id,
-      name: stats.name,
-      totalOrders: stats.totalOrders,
-      voidedOrders: stats.voidedOrders,
-      replacedVoids: stats.replacedVoids,
-      pendingVoids: stats.voidedOrders - stats.replacedVoids,
-      voidRate: stats.totalOrders > 0 ? `${((stats.voidedOrders / stats.totalOrders) * 100).toFixed(1)}%` : "0%",
-      commonReasons: stats.voidReasons,
-    }));
+    const waiters = Array.from(waiterStats.entries())
+      .map(([id, stats]) => ({
+        waiterId: id,
+        name: stats.name,
+        totalOrders: stats.totalOrders,
+        voidedOrders: stats.voidedOrders,
+        replacedVoids: stats.replacedVoids,
+        pendingVoids: stats.voidedOrders - stats.replacedVoids,
+        voidRate: stats.totalOrders > 0 ? `${((stats.voidedOrders / stats.totalOrders) * 100).toFixed(1)}%` : "0%",
+        commonReasons: stats.voidReasons,
+      }))
+      // Most orders placed first; ties fall back to the waiter's name.
+      .sort(
+        (a, b) => b.totalOrders - a.totalOrders || a.name.localeCompare(b.name)
+      );
 
     res.json({ date: targetDate, waiters });
   } catch (e) {
     console.error("Error getting void report:", e);
     res.status(500).json({ error: "Failed to get void report" });
+  }
+});
+
+// GET /api/reports/outstanding?type=DAY&from=YYYY-MM-DD&to=YYYY-MM-DD
+// Customers' outstanding report: every UNPAID, non-void order that belongs to a
+// shift of the selected type in the date range, grouped by the customer assigned
+// to it. Attribution uses the order's shiftId FK — the same rule the shift list
+// and shift report use for their `outstanding` figure — so the per-customer rows
+// (including an "Unassigned" bucket) always sum exactly to that outstanding.
+router.get("/outstanding", async (req, res) => {
+  const { type, date, from, to } = req.query;
+
+  // Shift types are configured as free strings (DAY/NIGHT today); filter by the
+  // exact value the caller passed so custom configurations keep working.
+  const shiftType = type ? String(type) : null;
+
+  // UTC-midnight boundaries so the @db.Date operationDay column matches
+  // regardless of timezone (same convention as the shifts list route).
+  const parseDay = (value: unknown): { gte: Date; lt: Date } | null => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value ?? ""));
+    if (!match) return null;
+    const [, y, m, d] = match.map(Number);
+    const start = new Date(Date.UTC(y, m - 1, d));
+    const end = new Date(Date.UTC(y, m - 1, d + 1));
+    return { gte: start, lt: end };
+  };
+
+  let operationDay: { gte?: Date; lt?: Date } | undefined;
+  if (date) {
+    const range = parseDay(date);
+    if (!range) return res.status(400).json({ error: "Invalid date format. Use YYYY-MM-DD" });
+    operationDay = range;
+  } else if (from || to) {
+    let gte: Date | undefined;
+    let lt: Date | undefined;
+    if (from) {
+      const range = parseDay(from);
+      if (!range) return res.status(400).json({ error: "Invalid from format. Use YYYY-MM-DD" });
+      gte = range.gte;
+    }
+    if (to) {
+      const range = parseDay(to);
+      if (!range) return res.status(400).json({ error: "Invalid to format. Use YYYY-MM-DD" });
+      lt = range.lt;
+    }
+    operationDay = { ...(gte ? { gte } : {}), ...(lt ? { lt } : {}) };
+  }
+
+  try {
+    const shifts = await prisma.shift.findMany({
+      where: {
+        ...(shiftType ? { type: shiftType } : {}),
+        ...(operationDay ? { operationDay } : {}),
+      },
+      select: { id: true, type: true, operationDay: true },
+      orderBy: { operationDay: "desc" },
+    });
+
+    const shiftIds = shifts.map((shift) => shift.id);
+    const orders =
+      shiftIds.length > 0
+        ? await prisma.order.findMany({
+            where: { shiftId: { in: shiftIds }, isPaid: false, isVoid: false },
+            select: {
+              customerId: true,
+              totalPrice: true,
+              createdAt: true,
+              userId: true,
+              Customer: { select: { id: true, name: true, phone: true } },
+              User: { select: { id: true, name: true } },
+            },
+          })
+        : [];
+
+    const byCustomer = new Map<
+      string,
+      {
+        customerId: string;
+        customerName: string;
+        phone: string | null;
+        orders: number;
+        outstanding: number;
+        lastOrderAt: Date;
+      }
+    >();
+    const byWaiter = new Map<
+      string,
+      {
+        waiterId: string;
+        waiterName: string;
+        orders: number;
+        outstanding: number;
+        lastOrderAt: Date;
+      }
+    >();
+    let unassignedOrders = 0;
+    let unassignedOutstanding = 0;
+
+    for (const order of orders) {
+      const amount = Number(order.totalPrice ?? 0);
+
+      // "System marked": an unpaid order that was never assigned to a customer.
+      // The cashier cannot reconcile it against a customer balance, so it is
+      // traced by the waiter who served it instead.
+      if (order.customerId === null) {
+        unassignedOrders += 1;
+        unassignedOutstanding += amount;
+        const existingWaiter = byWaiter.get(order.userId);
+        if (existingWaiter) {
+          existingWaiter.orders += 1;
+          existingWaiter.outstanding += amount;
+          if (order.createdAt > existingWaiter.lastOrderAt) existingWaiter.lastOrderAt = order.createdAt;
+        } else {
+          byWaiter.set(order.userId, {
+            waiterId: order.userId,
+            waiterName: order.User?.name ?? "Unknown",
+            orders: 1,
+            outstanding: amount,
+            lastOrderAt: order.createdAt,
+          });
+        }
+        continue;
+      }
+
+      const existing = byCustomer.get(order.customerId);
+      if (existing) {
+        existing.orders += 1;
+        existing.outstanding += amount;
+        if (order.createdAt > existing.lastOrderAt) existing.lastOrderAt = order.createdAt;
+      } else {
+        byCustomer.set(order.customerId, {
+          customerId: order.customerId,
+          customerName: order.Customer?.name ?? "Unknown customer",
+          phone: order.Customer?.phone ?? null,
+          orders: 1,
+          outstanding: amount,
+          lastOrderAt: order.createdAt,
+        });
+      }
+    }
+
+    const customers = Array.from(byCustomer.values())
+      .map((row) => ({
+        customerId: row.customerId,
+        customerName: row.customerName,
+        phone: row.phone,
+        orders: row.orders,
+        outstanding: round2(row.outstanding),
+        lastOrderAt: row.lastOrderAt.toISOString(),
+      }))
+      // Most orders first (largest to least), then largest balance, then name.
+      .sort(
+        (a, b) =>
+          b.orders - a.orders ||
+          b.outstanding - a.outstanding ||
+          a.customerName.localeCompare(b.customerName)
+      );
+
+    const systemMarked = Array.from(byWaiter.values())
+      .map((row) => ({
+        waiterId: row.waiterId,
+        waiterName: row.waiterName,
+        orders: row.orders,
+        outstanding: round2(row.outstanding),
+        lastOrderAt: row.lastOrderAt.toISOString(),
+      }))
+      // Largest exposure first so the biggest unreconciled loss is on top.
+      .sort(
+        (a, b) =>
+          b.outstanding - a.outstanding ||
+          b.orders - a.orders ||
+          a.waiterName.localeCompare(b.waiterName)
+      );
+
+    const customerOrders = customers.reduce((sum, row) => sum + row.orders, 0);
+    const customerOutstanding = round2(
+      customers.reduce((sum, row) => sum + row.outstanding, 0)
+    );
+
+    res.json({
+      shiftType,
+      from: from ? String(from) : date ? String(date) : null,
+      to: to ? String(to) : date ? String(date) : null,
+      totals: {
+        outstanding: round2(customerOutstanding + unassignedOutstanding),
+        orders: orders.length,
+        customers: customers.length,
+        shifts: shifts.length,
+        customerOrders,
+        customerOutstanding,
+        unassignedOrders,
+        unassignedOutstanding: round2(unassignedOutstanding),
+      },
+      customers,
+      systemMarked,
+    });
+  } catch (e) {
+    console.error("Error getting customers outstanding report:", e);
+    res.status(500).json({ error: "Failed to get customers outstanding report" });
   }
 });
 

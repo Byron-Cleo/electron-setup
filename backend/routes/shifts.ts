@@ -91,23 +91,42 @@ router.get("/", async (req, res) => {
           })
         : [];
 
-    const totalsByShiftId = new Map<string, { totalOrders: number; voidCount: number; revenue: number }>();
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+
+    const totalsByShiftId = new Map<
+      string,
+      { totalOrders: number; voidCount: number; unpaidOrders: number; revenue: number; revenueTotal: number; outstanding: number }
+    >();
     for (const shift of shifts) {
-      totalsByShiftId.set(shift.id, { totalOrders: 0, voidCount: 0, revenue: 0 });
+      totalsByShiftId.set(shift.id, { totalOrders: 0, voidCount: 0, unpaidOrders: 0, revenue: 0, revenueTotal: 0, outstanding: 0 });
     }
     for (const order of listedOrders) {
       const agg = totalsByShiftId.get(order.shiftId);
       if (!agg) continue;
       agg.totalOrders += 1;
-      if (order.isVoid) agg.voidCount += 1;
-      else if (order.isPaid) agg.revenue += Number(order.totalPrice);
+      if (order.isVoid) {
+        agg.voidCount += 1;
+        continue;
+      }
+      // `revenue` stays paid-only (collected money); `revenueTotal` is the
+      // actual amount of every non-void order — paid + outstanding — and is
+      // what the shift list shows, matching the report's revenue tile.
+      const amount = Number(order.totalPrice);
+      agg.revenueTotal += amount;
+      if (order.isPaid) agg.revenue += amount;
+      else {
+        agg.unpaidOrders += 1;
+        agg.outstanding += amount;
+      }
     }
 
     // Enrich each shift with the window-based summary fields (read-only
     // aggregation), so the landing-page table shows exactly what the
     // report cards show.
     const enriched = shifts.map((shift) => {
-      const agg = totalsByShiftId.get(shift.id) ?? { totalOrders: 0, voidCount: 0, revenue: 0 };
+      const agg =
+        totalsByShiftId.get(shift.id) ??
+        { totalOrders: 0, voidCount: 0, unpaidOrders: 0, revenue: 0, revenueTotal: 0, outstanding: 0 };
       const driftMinutes =
         shift.autoClosedAt && shift.autoCloseTime
           ? Math.round(
@@ -122,7 +141,10 @@ router.get("/", async (req, res) => {
         snapshots: undefined,
         orderCount: agg.totalOrders,
         voidCount: agg.voidCount,
-        revenue: agg.revenue,
+        unpaidOrders: agg.unpaidOrders,
+        revenue: round2(agg.revenue),
+        revenueTotal: round2(agg.revenueTotal),
+        outstanding: round2(agg.outstanding),
         driftMinutes,
       };
     });
