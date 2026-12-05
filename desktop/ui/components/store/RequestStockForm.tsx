@@ -119,10 +119,15 @@ export function RequestStockForm({ userId, onSubmitted }: Props) {
                     <option value="">Select item...</option>
                     {available.map((supply) => (
                       <option key={supply.id} value={supply.id}>
-                        {supply.name} ({supply.unit}) — {supply.currentStock} available
+                        {supply.name} ({supply.unit}){supply.sourceSupplyId ? ` — from ${supply.sourceSupply?.name ?? "Eggs"} pool` : ` — ${supply.currentStock} available`}
                       </option>
                     ))}
                   </select>
+                  {(() => {
+                    const sel = allSupplies.find((s) => s.id === item.stockSupplyId)
+                    if (!sel?.sourceSupplyId) return null
+                    return <p className="text-[11px] text-amber-700">Sourced from {sel.sourceSupply?.name ?? "Eggs"} keyed pool. Request does not deduct Eggs; deduction happens on procurement approval.</p>
+                  })()}
                 </div>
                 <div className="w-28 space-y-1">
                   <Label className="text-xs">Quantity</Label>

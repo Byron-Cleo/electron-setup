@@ -312,6 +312,54 @@ router.post("/assigned-leftovers/adjust", async (req, res) => {
         before = r.before;
         after = r.after;
         auditSupplyId = supplyId;
+
+        // For sourced supplies, adjust both child's sourcedStock and parent's keyedStock
+        // by the delta in pool remaining (converted to supply units).
+        const supply = await tx.stockSupply.findUnique({
+          where: { id: supplyId },
+          select: { sourceSupplyId: true, platesPerUnit: true, sourcedStock: true, name: true },
+        });
+        const platesPerUnit = supply?.platesPerUnit ? Number(supply.platesPerUnit) : 0;
+        if (supply?.sourceSupplyId && platesPerUnit > 0) {
+          const poolDeltaPlates = round2(after - before);
+          const deltaUnits = round2(poolDeltaPlates / platesPerUnit);
+
+          if (deltaUnits !== 0) {
+            // Update child (sourced supply) sourcedStock
+            const oldSourcedStock = Number(supply.sourcedStock ?? 0);
+            const newSourcedStock = round2(oldSourcedStock + deltaUnits);
+            await tx.stockSupply.update({
+              where: { id: supplyId },
+              data: { sourcedStock: newSourcedStock, currentStock: newSourcedStock },
+            });
+
+            // Update parent (KEYED supply) - opposite delta
+            const parent = await tx.stockSupply.findUnique({
+              where: { id: supply.sourceSupplyId },
+              select: { id: true, name: true, keyedStock: true, sellingMode: true },
+            });
+            if (parent && parent.sellingMode === "KEYED") {
+              const parentBefore = Number(parent.keyedStock);
+              const parentAfter = round2(parentBefore - deltaUnits);
+              await tx.stockSupply.update({
+                where: { id: parent.id },
+                data: { keyedStock: parentAfter, currentStock: parentAfter },
+              });
+              await tx.stockAdjustment.create({
+                data: {
+                  stockSupplyId: parent.id,
+                  userId: body.userId && UUID_RE.test(body.userId) ? body.userId : null,
+                  action: deltaUnits > 0 ? "ALLOCATE_TO_SOURCED" : "RETURN_FROM_SOURCED",
+                  delta: round2(-deltaUnits),
+                  amountBefore: parentBefore,
+                  amountAfter: parentAfter,
+                  reason: `Opening adjustment on ${supply.name} (${deltaUnits > 0 ? "allocated" : "returned"} ${Math.abs(deltaUnits)} ${parent.name})`,
+                },
+              });
+            }
+          }
+        }
+
         const links = await tx.stockSupplyMenu.findMany({
           where: { stockSupplyId: supplyId },
           select: { menuId: true },

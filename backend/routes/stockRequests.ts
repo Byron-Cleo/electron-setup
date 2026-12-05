@@ -1,5 +1,7 @@
 import { Router } from "express";
 import prisma from "../db/db.js";
+import { recomputeMenuStockWithSiblings, round2 } from "../pools.js";
+import { emitLiveEvent } from "../events.js";
 
 const router = Router();
 
@@ -34,7 +36,7 @@ router.get("/", async (req, res) => {
       requestedBy: { select: { id: true, name: true } },
       items: {
         include: {
-          stockSupply: { select: { id: true, name: true, unit: true, currentStock: true, image: true } },
+          stockSupply: { select: { id: true, name: true, unit: true, currentStock: true, image: true, sourceSupplyId: true, sourcedStock: true, sourceSupply: { select: { id: true, name: true, keyedStock: true, unit: true } } } },
         },
       },
     },
@@ -52,7 +54,7 @@ router.get("/:id", async (req, res) => {
       requestedBy: { select: { id: true, name: true } },
       items: {
         include: {
-          stockSupply: { select: { id: true, name: true, unit: true, currentStock: true, image: true } },
+          stockSupply: { select: { id: true, name: true, unit: true, currentStock: true, image: true, sourceSupplyId: true, sourcedStock: true, sourceSupply: { select: { id: true, name: true, keyedStock: true, unit: true } } } },
         },
       },
     },
@@ -89,9 +91,10 @@ router.post("/", async (req, res) => {
     }
   }
 
-  // Validate stock availability
+  // Validate stock availability (sourced supplies deduct from parent on approval, not here)
   for (const item of items) {
     const supply = supplies.find((s) => s.id === item.stockSupplyId)!;
+    if (supply.sourceSupplyId) continue;
     const available = Number(supply.currentStock);
     const requested = Number(item.quantityRequested);
     if (requested > available) {
@@ -103,8 +106,10 @@ router.post("/", async (req, res) => {
 
   // Deduct stock and create request in a transaction
   const request = await prisma.$transaction(async (tx) => {
-    // Deduct stock for each item
+    // Deduct stock for each item (sourced supplies are deducted from parent on approval)
     for (const item of items) {
+      const supply = supplies.find((s) => s.id === item.stockSupplyId)!;
+      if (supply.sourceSupplyId) continue;
       await tx.stockSupply.update({
         where: { id: item.stockSupplyId },
         data: { currentStock: { decrement: item.quantityRequested } },
@@ -129,7 +134,7 @@ router.post("/", async (req, res) => {
         requestedBy: { select: { id: true, name: true } },
         items: {
           include: {
-            stockSupply: { select: { id: true, name: true, unit: true, currentStock: true, image: true } },
+            stockSupply: { select: { id: true, name: true, unit: true, currentStock: true, image: true, sourceSupplyId: true, sourcedStock: true, sourceSupply: { select: { id: true, name: true, keyedStock: true, unit: true } } } },
           },
         },
       },
@@ -198,7 +203,55 @@ router.put("/:id/fulfill", async (req, res) => {
   }
 
   // Execute in a transaction: update request items, create fulfillment trail
+  try {
   const result = await prisma.$transaction(async (tx) => {
+    const sourcedParentIds = new Set<string>();
+      // For sourced supplies (e.g. Pancake Eggs), deduct from parent KEYED pool on approval
+      // Allocation uses 1:1 unit ratio (not platesPerUnit). platesPerUnit only applies during kitchen production.
+      for (const fi of fulfillmentItems) {
+        const requestItem = existing.items.find((i) => i.id === fi.stockRequestItemId)!;
+        const supply = await tx.stockSupply.findUnique({
+          where: { id: requestItem.stockSupplyId },
+          select: { id: true, name: true, sourceSupplyId: true, sourcedStock: true },
+        });
+        if (!supply?.sourceSupplyId) continue;
+        const parent = await tx.stockSupply.findUnique({
+          where: { id: supply.sourceSupplyId },
+          select: { id: true, name: true, keyedStock: true, sellingMode: true },
+        });
+        if (!parent) throw Object.assign(new Error("Source parent supply not found"), { statusCode: 400 });
+        if (parent.sellingMode !== "KEYED") {
+          throw Object.assign(new Error(`Source parent "${parent.name}" must be KEYED`), { statusCode: 400 });
+        }
+        const qty = Number(fi.quantityDelivered);
+        const parentAvailUnits = Number(parent.keyedStock);
+        // Direct 1:1 unit allocation (no platesPerUnit conversion)
+        if (qty > parentAvailUnits) {
+          const err: any = new Error(`Cannot approve more than available ${parent.name}. Available: ${parentAvailUnits} units, Requested: ${qty} ${supply.name} units`);
+          err.statusCode = 409;
+          err.code = "INSUFFICIENT_SOURCE_POOL";
+          err.available = parentAvailUnits;
+          throw err;
+        }
+        const parentBefore = parentAvailUnits;
+        const parentAfter = round2(parentBefore - qty);
+        await tx.stockSupply.update({ where: { id: parent.id }, data: { keyedStock: parentAfter, currentStock: parentAfter } });
+        // Increment child sourcedStock by qty (1:1 units)
+        await tx.stockSupply.update({ where: { id: supply.id }, data: { sourcedStock: { increment: qty }, currentStock: { increment: qty } } });
+        await tx.stockAdjustment.create({
+          data: {
+            stockSupplyId: parent.id,
+            userId: fulfilledById,
+            action: "ALLOCATE_TO_SOURCED",
+            delta: -qty,
+            amountBefore: parentBefore,
+            amountAfter: parentAfter,
+            reason: `Approved ${qty} ${supply.name} (${qty} units from ${parent.name}) (request fulfillment)`,
+          },
+        });
+        sourcedParentIds.add(parent.id);
+      }
+
     // Update request items
     for (const fi of fulfillmentItems) {
       // Update quantityDelivered on the request item
@@ -261,7 +314,7 @@ router.put("/:id/fulfill", async (req, res) => {
         requestedBy: { select: { id: true, name: true } },
         items: {
           include: {
-            stockSupply: { select: { id: true, name: true, unit: true, currentStock: true, image: true } },
+            stockSupply: { select: { id: true, name: true, unit: true, currentStock: true, image: true, sourceSupplyId: true, sourcedStock: true, sourceSupply: { select: { id: true, name: true, keyedStock: true, unit: true } } } },
           },
         },
         fulfillments: {
@@ -274,10 +327,28 @@ router.put("/:id/fulfill", async (req, res) => {
       },
     });
 
-    return finalRequest;
+    return { finalRequest, sourcedParentIds: [...sourcedParentIds] as string[] };
   });
 
-  res.json(result);
+  if (result.sourcedParentIds.length > 0) {
+    const parents = await prisma.stockSupply.findMany({
+      where: { id: { in: result.sourcedParentIds } },
+      include: { menus: { select: { menuId: true } } },
+    });
+    for (const p of parents) {
+      for (const m of p.menus) await recomputeMenuStockWithSiblings(prisma, m.menuId);
+    }
+    emitLiveEvent({ type: "pool.updated", at: new Date().toISOString() });
+  }
+  emitLiveEvent({ type: "stock.updated", at: new Date().toISOString() });
+  res.json(result.finalRequest);
+  } catch (e: any) {
+    if (e?.statusCode) {
+      return res.status(e.statusCode).json({ error: e.message, code: e.code, available: e.available });
+    }
+    console.error("Error fulfilling stock request:", e);
+    return res.status(500).json({ error: "Failed to fulfill request" });
+  }
 });
 
 // Uncooked remainder for a supply: everything ever delivered to the kitchen
@@ -372,27 +443,39 @@ router.put("/:id/adjust", async (req, res) => {
 
     const old = Number(item.quantityRequested);
     const delivered = Number(item.quantityDelivered);
+    const isSourced = !!item.stockSupply.sourceSupplyId;
+    if (isSourced && next < delivered) {
+      return res.status(400).json({
+        error: `Cannot reduce "${item.stockSupply.name}" below delivered because it is sourced from Eggs. Use Allocate Eggs to return sourced eggs.`,
+      });
+    }
 
     if (next >= delivered) {
       const charge = next > old ? next - old : 0;
       if (charge > 0) {
-        // Two items of the same supply can both grow — gate the SUM against
-        // the shelf, not each item in isolation.
-        const soFar = charges.get(item.stockSupplyId) ?? 0;
-        const available = Number(item.stockSupply.currentStock);
-        if (soFar + charge > available) {
-          return res.status(400).json({
-            error: `Insufficient stock to increase "${item.stockSupply.name}". Available: ${available}, Extra needed: ${soFar + charge}`,
-          });
+        // Sourced supplies (e.g. Pancake Eggs) do NOT deduct store/parent stock on request
+        // changes; parent Eggs pool is deducted only on procurement approval.
+        if (isSourced) {
+          // no stock movement
+        } else {
+          // Two items of the same supply can both grow — gate the SUM against
+          // the shelf, not each item in isolation.
+          const soFar = charges.get(item.stockSupplyId) ?? 0;
+          const available = Number(item.stockSupply.currentStock);
+          if (soFar + charge > available) {
+            return res.status(400).json({
+              error: `Insufficient stock to increase "${item.stockSupply.name}". Available: ${available}, Extra needed: ${soFar + charge}`,
+            });
+          }
+          charges.set(item.stockSupplyId, soFar + charge);
         }
-        charges.set(item.stockSupplyId, soFar + charge);
       }
       pending.push({
         itemId: item.id,
         stockSupplyId: item.stockSupplyId,
         next,
-        refund: next < old ? old - next : 0,
-        charge,
+        refund: (!isSourced && next < old) ? old - next : 0,
+        charge: (!isSourced && charge > 0) ? charge : 0,
         returnQty: 0,
       });
     } else {
@@ -422,6 +505,7 @@ router.put("/:id/adjust", async (req, res) => {
     }
   }
 
+  try {
   const result = await prisma.$transaction(async (tx) => {
     for (const p of pending) {
       if (p.refund > 0) {
@@ -460,6 +544,12 @@ router.put("/:id/adjust", async (req, res) => {
             notes,
           },
         });
+      } else {
+        // No stock movement (e.g., sourced supply adjust staying >= delivered), but quantityRequested changed
+        await tx.stockRequestItem.update({
+          where: { id: p.itemId },
+          data: { quantityRequested: p.next },
+        });
       }
     }
 
@@ -484,7 +574,7 @@ router.put("/:id/adjust", async (req, res) => {
         requestedBy: { select: { id: true, name: true } },
         items: {
           include: {
-            stockSupply: { select: { id: true, name: true, unit: true, currentStock: true, image: true } },
+            stockSupply: { select: { id: true, name: true, unit: true, currentStock: true, image: true, sourceSupplyId: true, sourcedStock: true, sourceSupply: { select: { id: true, name: true, keyedStock: true, unit: true } } } },
           },
         },
         fulfillments: {
@@ -499,6 +589,11 @@ router.put("/:id/adjust", async (req, res) => {
   });
 
   res.json(result);
+  } catch (e: any) {
+    if (e?.statusCode) return res.status(e.statusCode).json({ error: e.message, code: e.code, available: e.available });
+    console.error("Error adjusting stock request:", e);
+    return res.status(500).json({ error: "Failed to adjust request" });
+  }
 });
 
 export default router;

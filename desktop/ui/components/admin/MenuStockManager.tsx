@@ -131,7 +131,7 @@ export default function MenuStockManager({ onBack }: Props) {
 
   function openSetPool(item: KitchenConfigItem) {
     setKeyTarget(item)
-    setKeyedAmount(String(item.keyedStock ?? 0))
+    setKeyedAmount(String(item.keyedTotal ?? item.keyedStock ?? 0))
     setKeyReason("")
     setKeyDialogOpen(true)
   }
@@ -309,7 +309,12 @@ export default function MenuStockManager({ onBack }: Props) {
                     return <span className="text-admin-header-text">{i.unit}</span>
                   case "pool":
                     return (
-                      <span className="text-admin-header-text font-medium">{i.keyedStock ?? 0}</span>
+                      <div className="text-admin-header-text">
+                        <span className="font-medium">{i.keyedStock ?? 0}</span>
+                        {(i.sourcedChildrenTotal ?? 0) > 0 && (
+                          <div className="text-[11px] text-admin-muted">total {i.keyedTotal ?? 0} (allocated {i.sourcedChildrenTotal})</div>
+                        )}
+                      </div>
                     )
                   case "menu":
                     return i.menus && i.menus.length > 0 ? (
@@ -454,11 +459,13 @@ export default function MenuStockManager({ onBack }: Props) {
           </DialogHeader>
           <div className="space-y-4">
             <div>
-              <label className="text-sm font-medium text-admin-header-text">Pool amount (plates)</label>
+              <label className="text-sm font-medium text-admin-header-text">Total eggs on hand (plates)</label>
               <p className="text-xs text-admin-header-text/50 mb-2">
-                This is the value as it stands now, not a top-up. A higher figure is logged as
-                Received; a lower one as an Adjustment.
+                Enter TOTAL on hand. Sourced allocations (e.g. Pancake Eggs) are reserved automatically; the remaining pool balances by itself.
               </p>
+              {(keyTarget?.sourcedChildrenTotal ?? 0) > 0 && (
+                <p className="text-xs text-amber-700 mb-2">Allocated to sourced items: {keyTarget?.sourcedChildrenTotal} · Remaining pool now: {keyTarget?.keyedStock}</p>
+              )}
               <Input
                 type="number"
                 min="0"

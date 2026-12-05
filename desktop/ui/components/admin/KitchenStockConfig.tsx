@@ -75,7 +75,7 @@ export default function KitchenStockConfig({ onBack }: Props) {
     setExcluded(
       Object.fromEntries(item.menus.map((m) => [m.id, m.excludedFromSharedPool === true])),
     )
-    setKeyedAmount(String(item.keyedStock ?? 0))
+    setKeyedAmount(String(item.keyedTotal ?? item.keyedStock ?? 0))
     setKeyReason("")
     setAdjustments([])
     setFormError("")
@@ -428,9 +428,13 @@ export default function KitchenStockConfig({ onBack }: Props) {
                 {editItem?.sellingMode === "KEYED" ? (
                   <>
                     <p className="text-xs text-admin-header-text/50 mt-1">
-                      Set the pool value as it stands now — this is not a top-up. A higher figure
-                      is logged as Received; a lower one as an Adjustment.
+                      Enter TOTAL eggs on hand. Any amount allocated to sourced items (e.g. Pancake Eggs) is reserved automatically, so the remaining pool balances by itself.
                     </p>
+                    {(editItem.sourcedChildrenTotal ?? 0) > 0 && (
+                      <p className="text-xs text-amber-700 mt-1">
+                        Allocated to sourced items: {editItem.sourcedChildrenTotal} · Remaining pool: {editItem.keyedStock} · Total: {editItem.keyedTotal}
+                      </p>
+                    )}
                     <div className="mt-2 flex items-center gap-2">
                       <Input
                         type="number"

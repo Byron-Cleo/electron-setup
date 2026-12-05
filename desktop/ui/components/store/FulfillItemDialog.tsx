@@ -38,10 +38,12 @@ export function FulfillItemDialog({ flatItem, open, onClose, onFulfilled }: Prop
   const requested = Number(item.quantityRequested)
   const alreadyDelivered = Number(item.quantityDelivered)
   const remaining = requested - alreadyDelivered
-  const available = Number(item.stockSupply.currentStock)
+  const sourcePool = item.stockSupply.sourceSupply ? Number(item.stockSupply.sourceSupply.keyedStock ?? 0) : null
+  const available = sourcePool ?? Number(item.stockSupply.currentStock)
   const isZeroOrLess = quantity <= 0
   const isOverRemaining = quantity > remaining
-  const hasError = isZeroOrLess || isOverRemaining
+  const isOverSource = sourcePool !== null && quantity > sourcePool
+  const hasError = isZeroOrLess || isOverRemaining || isOverSource
 
   function handleClose() {
     setQuantity(0)
@@ -106,11 +108,16 @@ export function FulfillItemDialog({ flatItem, open, onClose, onFulfilled }: Prop
             </span>
           </div>
           <div className="flex justify-between text-admin-muted">
-            <span>Available in Store</span>
+            <span>{sourcePool !== null ? `Available in ${item.stockSupply.sourceSupply?.name ?? "source"} pool` : "Available in Store"}</span>
             <span className="font-medium text-admin-header-text">
               {formatQuantityWithUnit(available, item.stockSupply.unit)}
             </span>
           </div>
+          {sourcePool !== null && (
+            <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded p-2">
+              Sourced item: approving deducts from {item.stockSupply.sourceSupply?.name} keyed pool automatically.
+            </p>
+          )}
         </div>
 
         {error && (
@@ -140,6 +147,11 @@ export function FulfillItemDialog({ flatItem, open, onClose, onFulfilled }: Prop
           {isOverRemaining && (
             <p className="text-xs text-red-500">
               Amount to be delivered cannot exceed requested amount
+            </p>
+          )}
+          {isOverSource && (
+            <p className="text-xs text-red-500">
+              Cannot exceed available {item.stockSupply.sourceSupply?.name} pool ({sourcePool})
             </p>
           )}
 

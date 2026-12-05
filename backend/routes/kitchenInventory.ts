@@ -13,6 +13,7 @@ router.get("/", async (req, res) => {
     },
     include: {
       menus: { include: { menu: { select: { id: true, name: true, slug: true, images: true } } } },
+      sourceSupply: { select: { id: true, name: true, keyedStock: true, unit: true } },
     },
     orderBy: { name: "asc" },
   });
@@ -59,10 +60,28 @@ router.get("/", async (req, res) => {
         }
       }
 
-      // Plates made = activeCooked × platesPerUnit (configured yield)
-      const totalPlatesProduced = Number(item.platesPerUnit ?? 0) * activeCooked
-
-      const rawStockPending = activeOrdered - activeCooked - totalReturned
+      const totalCookedAll = Number(totalCookedAllTime._sum.quantityCooked ?? 0);
+      // Sourced supplies (e.g. Pancake Eggs carved from keyed Eggs): use cookedAtAllocation
+      // and returnedAtAllocation baselines to compute "from current allocation".
+      // totalOrdered = sourcedStock + cookedFromCurrent + returnedFromCurrent (all units allocated).
+      // totalCooked = cooked from current allocation.
+      // totalReturned = returned from current allocation.
+      // rawStockPending = sourcedStock (current pool size).
+      const cookedAtAllocation = Number(item.cookedAtAllocation ?? 0);
+      const returnedAtAllocation = Number(item.returnedAtAllocation ?? 0);
+      const cookedFromCurrentAllocation = Math.max(0, totalCookedAll - cookedAtAllocation);
+      const returnedFromCurrentAllocation = Math.max(0, totalReturned - returnedAtAllocation);
+      const rawStockPending = item.sourceSupplyId
+        ? Number(item.sourcedStock ?? 0)
+        : activeOrdered - activeCooked - totalReturned
+      const effectiveCooked = item.sourceSupplyId ? cookedFromCurrentAllocation : activeCooked
+      const totalOrdered = item.sourceSupplyId
+        ? Number(item.sourcedStock ?? 0) + cookedFromCurrentAllocation + returnedFromCurrentAllocation
+        : activeOrdered
+      const totalCooked = effectiveCooked
+      const totalReturnedCurrent = item.sourceSupplyId ? returnedFromCurrentAllocation : totalReturned
+      // Plates made = cooked × platesPerUnit (configured yield)
+      const totalPlatesProduced = Number(item.platesPerUnit ?? 0) * effectiveCooked
 
       // Get the latest cooking record date for this item
       const latestRecord = await prisma.cookingRecord.findFirst({
@@ -88,8 +107,9 @@ router.get("/", async (req, res) => {
         platesPerUnit: item.platesPerUnit,
         image: item.image,
         menus: item.menus.map((sm) => sm.menu),
-        totalOrdered: activeOrdered,
-        totalCooked: activeCooked,
+        totalOrdered,
+        totalCooked,
+        totalReturned: totalReturnedCurrent,
         rawStockPending,
         totalPlatesProduced,
         latestBatchNumber: latestRecord?.batchNumber ?? null,

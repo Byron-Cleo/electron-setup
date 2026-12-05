@@ -135,9 +135,10 @@ export function FulfillRequest({ request, onBack, onFulfilled }: Props) {
         data={paginatedItems}
         renderCell={(item, column) => {
           const requested = Number(item.quantityRequested)
-          const available = Number(item.stockSupply.currentStock)
+          const sourcePool = item.stockSupply.sourceSupply ? Number(item.stockSupply.sourceSupply.keyedStock ?? 0) : null
+          const available = sourcePool ?? Number(item.stockSupply.currentStock)
           const delivered = deliveries[item.id] ?? 0
-          const isOverDelivered = delivered > requested
+          const isOverDelivered = delivered > requested || (sourcePool !== null && delivered > sourcePool)
           switch (column.key) {
             case "item":
               return (

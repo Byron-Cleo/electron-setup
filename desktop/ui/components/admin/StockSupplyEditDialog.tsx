@@ -33,9 +33,11 @@ import {
   updateStockSupply,
   getDepartments,
   getMenus,
+  getStockSupplies,
   formatSupplyDescription,
   stockSupplyImageUrl,
 } from "@/lib/api"
+
 import MultiSearchableSelect from "@/components/shared/MultiSearchableSelect"
 
 const formSchema = z.object({
@@ -46,6 +48,7 @@ const formSchema = z.object({
   reorderLevel: z.coerce.number().min(0, "Reorder level count is required"),
   isMenuStock: z.boolean(),
   menuIds: z.array(z.string()).optional(),
+  sourceSupplyId: z.string().optional(),
 }).superRefine((data, ctx) => {
   if (data.isMenuStock && (!data.menuIds || data.menuIds.length === 0)) {
     ctx.addIssue({
@@ -77,6 +80,7 @@ export default function StockSupplyEditDialog({ open, onClose, supplyId, onSaved
   const [departments, setDepartments] = useState<Department[]>([])
   const [selectedDepts, setSelectedDepts] = useState<Set<string>>(new Set())
   const [menus, setMenus] = useState<MenuItem[]>([])
+  const [keyedSupplies, setKeyedSupplies] = useState<Array<{ id: string; name: string; keyedStock: number | null; sellingMode: string }>>([])
   const [loading, setLoading] = useState(false)
   const [imageFile, setImageFile] = useState<File | null>(null)
   const [imagePreview, setImagePreview] = useState<string | null>(null)
@@ -104,10 +108,11 @@ export default function StockSupplyEditDialog({ open, onClose, supplyId, onSaved
     setExistingImage(null)
     setLoading(true)
 
-    Promise.all([getDepartments(), getMenus()])
-      .then(([depts, menuItems]) => {
+    Promise.all([getDepartments(), getMenus(), getStockSupplies()])
+      .then(([depts, menuItems, supplies]) => {
         setDepartments(depts)
         setMenus(menuItems)
+        setKeyedSupplies(supplies.filter((s) => s.sellingMode === "KEYED") as Array<{ id: string; name: string; keyedStock: number | null; sellingMode: string }>)
         if (supplyId) {
           return getStockSupplyById(supplyId)
         }
@@ -122,6 +127,7 @@ export default function StockSupplyEditDialog({ open, onClose, supplyId, onSaved
             reorderLevel: supply.reorderLevel ?? 0,
             isMenuStock: supply.isMenuStock,
             menuIds: supply.menus?.map((m) => m.id) ?? [],
+            sourceSupplyId: supply.sourceSupplyId ?? "",
           })
           setExistingImage(supply.image)
           if (supply.departments) {
@@ -330,52 +336,6 @@ export default function StockSupplyEditDialog({ open, onClose, supplyId, onSaved
                   )}
                 />
               )}
-              </div>
-
-              {/* Right column — image, departments, description */}
-              <div className="space-y-4">
-              <div>
-                <label className="text-sm font-medium text-admin-header-text">Image</label>
-                <p className="text-xs text-admin-header-text/50 mb-2">JPEG, PNG, or WebP. Max 5MB.</p>
-                <div className="flex items-start gap-4">
-                  <div className="h-24 w-24 rounded-lg border border-admin-card-border bg-admin-content flex items-center justify-center overflow-hidden shrink-0">
-                    {imagePreview ? (
-                      <img src={imagePreview} alt="Preview" className="h-full w-full object-cover" />
-                    ) : existingImage ? (
-                      <img
-                        src={stockSupplyImageUrl(existingImage) ?? ""}
-                        alt="Current"
-                        className="h-full w-full object-cover"
-                      />
-                    ) : (
-                      <Package size={24} className="text-admin-header-text/30" />
-                    )}
-                  </div>
-                  <div className="flex flex-col gap-2">
-                    <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-md border border-admin-card-border cursor-pointer hover:bg-admin-content/50 text-sm text-admin-header-text">
-                      Choose Image
-                      <input
-                        type="file"
-                        accept="image/jpeg,image/png,image/webp"
-                        className="hidden"
-                        onChange={handleImageChange}
-                      />
-                    </label>
-                    {(imagePreview || existingImage) && (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        onClick={clearImage}
-                        className="text-red-500 hover:text-red-600"
-                      >
-                        <X className="h-4 w-4 mr-1" />
-                        Remove
-                      </Button>
-                    )}
-                  </div>
-                </div>
-              </div>
 
               <div>
                 <label className="text-sm font-medium text-admin-header-text">Assigned Departments <span className="text-red-500 text-base font-bold">*</span></label>
@@ -421,6 +381,79 @@ export default function StockSupplyEditDialog({ open, onClose, supplyId, onSaved
                   <p className="text-sm text-admin-header-text/50 italic">No departments available. Create departments first.</p>
                 )}
               </div>
+              </div>
+
+              {/* Right column — image, description */}
+              <div className="space-y-4">
+              <div>
+                <label className="text-sm font-medium text-admin-header-text">Image</label>
+                <p className="text-xs text-admin-header-text/50 mb-2">JPEG, PNG, or WebP. Max 5MB.</p>
+                <div className="flex items-start gap-4">
+                  <div className="h-24 w-24 rounded-lg border border-admin-card-border bg-admin-content flex items-center justify-center overflow-hidden shrink-0">
+                    {imagePreview ? (
+                      <img src={imagePreview} alt="Preview" className="h-full w-full object-cover" />
+                    ) : existingImage ? (
+                      <img
+                        src={stockSupplyImageUrl(existingImage) ?? ""}
+                        alt="Current"
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <Package size={24} className="text-admin-header-text/30" />
+                    )}
+                  </div>
+                  <div className="flex flex-col gap-2">
+                    <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-md border border-admin-card-border cursor-pointer hover:bg-admin-content/50 text-sm text-admin-header-text">
+                      Choose Image
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        className="hidden"
+                        onChange={handleImageChange}
+                      />
+                    </label>
+                    {(imagePreview || existingImage) && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={clearImage}
+                        className="text-red-500 hover:text-red-600"
+                      >
+                        <X className="h-4 w-4 mr-1" />
+                        Remove
+                      </Button>
+                    )}
+                </div>
+              </div>
+              </div>
+              <FormField
+                control={form.control}
+                name="sourceSupplyId"
+                render={({ field }) => (
+                  <FormItem className="bg-red-50 border border-red-200 rounded-lg p-3">
+                    <div className="flex items-center gap-2 mb-1">
+                      <span className="text-xs font-bold text-red-700">⚠</span>
+                      <FormLabel className="text-red-700">Sourced from (KEYED parent supply)</FormLabel>
+                    </div>
+                    <p className="text-xs text-red-600 mb-2">For Pancake Eggs: choose Eggs. Allocation will deduct from the Eggs keyed pool.</p>
+                    <FormControl>
+                      <Select onValueChange={field.onChange} value={field.value ?? ""}>
+                        <SelectTrigger className="bg-white border-red-300">
+                          <SelectValue placeholder="None (normal stock)" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="">None (normal stock)</SelectItem>
+                          {keyedSupplies.map((s) => (
+                            <SelectItem key={s.id} value={s.id}>{s.name} (pool: {s.keyedStock ?? 0})</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
 
               <FormField
                 control={form.control}

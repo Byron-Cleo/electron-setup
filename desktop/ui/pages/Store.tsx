@@ -29,6 +29,7 @@ import { StockRequestsList } from "@/components/store/StockRequestsList"
 import StockSupplyEditDialog from "@/components/admin/StockSupplyEditDialog"
 import StockSupplyDetailDialog from "@/components/admin/StockSupplyDetailDialog"
 import MultiSearchableSelect from "@/components/shared/MultiSearchableSelect"
+import SourceAllocationModal from "@/components/store/SourceAllocationModal"
 
 type StoreView = "dashboard" | "requests" | "stock" | "restock"
 
@@ -178,14 +179,14 @@ function Store() {
         <StockRequestsList onRequestFulfilled={loadCounts} />
       )}
 
-      {view === "stock" && <StockView showAddModal={showAddModal} setShowAddModal={setShowAddModal} />}
+      {view === "stock" && <StockView showAddModal={showAddModal} setShowAddModal={setShowAddModal} onChanged={loadCounts} />}
 
       {view === "restock" && <RestockView />}
     </div>
   )
 }
 
-function StockView({ showAddModal, setShowAddModal }: { showAddModal: boolean; setShowAddModal: (v: boolean) => void }) {
+function StockView({ showAddModal, setShowAddModal, onChanged }: { showAddModal: boolean; setShowAddModal: (v: boolean) => void; onChanged: () => void }) {
   const [items, setItems] = useState<StockSupply[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState("")
@@ -198,6 +199,7 @@ function StockView({ showAddModal, setShowAddModal }: { showAddModal: boolean; s
   const [deleting, setDeleting] = useState(false)
   const [editTarget, setEditTarget] = useState<StockSupply | null>(null)
   const [detailTarget, setDetailTarget] = useState<StockSupply | null>(null)
+  const [allocateTarget, setAllocateTarget] = useState<StockSupply | null>(null)
 
   // Form state
   const [formName, setFormName] = useState("")
@@ -212,6 +214,26 @@ function StockView({ showAddModal, setShowAddModal }: { showAddModal: boolean; s
   const [formImagePreview, setFormImagePreview] = useState<string | null>(null)
   const [departments, setDepartments] = useState<Department[]>([])
   const [selectedDepts, setSelectedDepts] = useState<Set<string>>(new Set())
+  const [formSourceSupplyId, setFormSourceSupplyId] = useState("")
+
+  function resetAddForm() {
+    setFormName("")
+    setFormDescription("")
+    setFormUnit("")
+    setFormCurrentStock("")
+    setFormReorderLevel("")
+    setFormIsMenuStock(false)
+    setFormMenuIds([])
+    setFormImageFile(null)
+    setFormImagePreview(null)
+    setSelectedDepts(new Set())
+    setFormSourceSupplyId("")
+    setSaveError("")
+  }
+
+  useEffect(() => {
+    if (showAddModal) resetAddForm()
+  }, [showAddModal])
 
   async function handleAddItem() {
     if (!formName || !formUnit) {
@@ -241,9 +263,11 @@ function StockView({ showAddModal, setShowAddModal }: { showAddModal: boolean; s
         isMenuStock: formIsMenuStock,
         menuIds: formMenuIds,
         departmentIds: Array.from(selectedDepts),
+        sourceSupplyId: formSourceSupplyId || undefined,
       }, formImageFile ?? undefined)
       setShowAddModal(false)
       await loadStock()
+      onChanged()
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : "Failed to add item")
     } finally {
@@ -259,6 +283,7 @@ function StockView({ showAddModal, setShowAddModal }: { showAddModal: boolean; s
       await deleteStockSupply(deleteTarget.id)
       setDeleteTarget(null)
       await loadStock()
+      onChanged()
     } catch (err) {
       setDeleteError(err instanceof Error ? err.message : "Failed to delete")
     } finally {
@@ -400,6 +425,12 @@ function StockView({ showAddModal, setShowAddModal }: { showAddModal: boolean; s
       case "actions":
         return (
           <div className="flex gap-1.5">
+            {item.sourceSupplyId && (
+              <Button size="xs" onClick={() => setAllocateTarget(item)} className="bg-orange-600 text-white hover:bg-transparent hover:border-orange-600 hover:text-orange-600 border border-orange-600 font-medium transition-all">
+                <RefreshCw className="h-3 w-3" />
+                Allocate
+              </Button>
+            )}
             <Button variant="ghost" size="xs" onClick={() => setEditTarget(item)}>
               <Pencil />
               Edit
@@ -464,200 +495,225 @@ function StockView({ showAddModal, setShowAddModal }: { showAddModal: boolean; s
       />
 
       <Dialog open={showAddModal} onOpenChange={(open) => !open && setShowAddModal(false)}>
-        <DialogContent className="sm:max-w-lg max-h-[85vh] overflow-y-auto">
+        <DialogContent className="sm:max-w-3xl max-h-[85vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="text-base uppercase text-center">Add Stock Item</DialogTitle>
           </DialogHeader>
 
           <div className="space-y-4 py-2">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="space-y-1">
-                <Label className="text-xs">Name <span className="text-red-500 text-base font-bold">*</span></Label>
-                <Input
-                  placeholder="Stock item name"
-                  value={formName}
-                  onChange={(e) => setFormName(e.target.value)}
-                />
-              </div>
-
-              <div className="space-y-1">
-                <Label className="text-xs">Stock Unit <span className="text-red-500 text-base font-bold">*</span></Label>
-                <Select value={formUnit} onValueChange={setFormUnit}>
-                  <SelectTrigger>
-                    <SelectValue placeholder="Select unit" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="KG">Kilogram (KG)</SelectItem>
-                    <SelectItem value="PKT">Packets (Pkt)</SelectItem>
-                    <SelectItem value="L">Liter (L)</SelectItem>
-                    <SelectItem value="ML">Milliliter (ML)</SelectItem>
-                    <SelectItem value="PCS">Pieces (PCS)</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="space-y-1">
-                <Label className="text-xs">Stock Item Count <span className="text-red-500 text-base font-bold">*</span></Label>
-                <Input
-                  type="number"
-                  min={0}
-                  step="0.01"
-                  placeholder="0"
-                  value={formCurrentStock}
-                  onChange={(e) => setFormCurrentStock(e.target.value)}
-                />
-              </div>
-
-              <div className="space-y-1">
-                <Label className="text-xs">Reorder Level Count <span className="text-red-500 text-base font-bold">*</span></Label>
-                <Input
-                  type="number"
-                  min={0}
-                  step="0.01"
-                  placeholder="Optional"
-                  value={formReorderLevel}
-                  onChange={(e) => setFormReorderLevel(e.target.value)}
-                />
-              </div>
-            </div>
-
-            <div className="flex items-center gap-3 rounded-lg border p-3">
-              <label className="relative cursor-pointer">
-                <input
-                  type="checkbox"
-                  className="sr-only peer"
-                  checked={formIsMenuStock}
-                  onChange={(e) => setFormIsMenuStock(e.target.checked)}
-                />
-                <div className="h-5 w-5 rounded border-2 border-admin-card-border peer-checked:bg-brand-green peer-checked:border-brand-green transition-colors flex items-center justify-center">
-                  {formIsMenuStock && <Check className="h-3 w-3 text-white" />}
-                </div>
-              </label>
-              <div className="space-y-0.5">
-                <span className="text-sm font-medium">Is Menu Item?</span>
-                <p className="text-xs text-admin-muted">
-                  Mark this item as a menu ingredient
-                </p>
-              </div>
-            </div>
-
-            {formIsMenuStock && (
-              <div className="space-y-1">
-                <Label className="text-xs">Menu Items <span className="text-red-500">*</span></Label>
-                <MultiSearchableSelect
-                  options={menus.map((m) => ({ value: m.id, label: m.name }))}
-                  value={formMenuIds}
-                  onChange={setFormMenuIds}
-                  placeholder="Select menu items"
-                  searchPlaceholder="Search menus..."
-                />
-              </div>
-            )}
-
-            <div className="space-y-1">
-              <Label className="text-xs">Image</Label>
-              <p className="text-xs text-admin-muted">JPEG, PNG, or WebP. Max 5MB.</p>
-              <div className="flex items-start gap-4">
-                <div className="h-20 w-20 rounded-lg border border-admin-card-border bg-admin-content flex items-center justify-center overflow-hidden shrink-0">
-                  {formImagePreview ? (
-                    <img src={formImagePreview} alt="Preview" className="h-full w-full object-cover" />
-                  ) : (
-                    <Package size={20} className="text-admin-muted/40" />
-                  )}
-                </div>
-                <div className="flex flex-col gap-2">
-                  <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-md border border-admin-card-border cursor-pointer hover:bg-admin-content/50 text-sm text-admin-header-text">
-                    Choose Image
-                    <input
-                      type="file"
-                      accept="image/jpeg,image/png,image/webp"
-                      className="hidden"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0]
-                        if (!file) return
-                        if (file.size > 5 * 1024 * 1024) {
-                          setSaveError("Image must be under 5MB")
-                          return
-                        }
-                        setFormImageFile(file)
-                        setFormImagePreview(URL.createObjectURL(file))
-                      }}
+            <div className="grid grid-cols-1 md:grid-cols-[2fr_3fr] gap-6">
+              {/* Left column — identity, counts, menu linkage, sourcing */}
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="space-y-1">
+                    <Label className="text-xs">Name <span className="text-red-500 text-base font-bold">*</span></Label>
+                    <Input
+                      placeholder="Stock item name"
+                      value={formName}
+                      onChange={(e) => setFormName(e.target.value)}
                     />
+                  </div>
+
+                  <div className="space-y-1">
+                    <Label className="text-xs">Stock Unit <span className="text-red-500 text-base font-bold">*</span></Label>
+                    <Select value={formUnit} onValueChange={setFormUnit}>
+                      <SelectTrigger>
+                        <SelectValue placeholder="Select unit" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="KG">Kilogram (KG)</SelectItem>
+                        <SelectItem value="PKT">Packets (Pkt)</SelectItem>
+                        <SelectItem value="L">Liter (L)</SelectItem>
+                        <SelectItem value="ML">Milliliter (ML)</SelectItem>
+                        <SelectItem value="PCS">Pieces (PCS)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="space-y-1">
+                    <Label className="text-xs">Stock Item Count <span className="text-red-500 text-base font-bold">*</span></Label>
+                    <Input
+                      type="number"
+                      min={0}
+                      step="0.01"
+                      placeholder="0"
+                      value={formCurrentStock}
+                      onChange={(e) => setFormCurrentStock(e.target.value)}
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <Label className="text-xs">Reorder Level Count <span className="text-red-500 text-base font-bold">*</span></Label>
+                    <Input
+                      type="number"
+                      min={0}
+                      step="0.01"
+                      placeholder="Optional"
+                      value={formReorderLevel}
+                      onChange={(e) => setFormReorderLevel(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-3 rounded-lg border p-3">
+                  <label className="relative cursor-pointer">
+                    <input
+                      type="checkbox"
+                      className="sr-only peer"
+                      checked={formIsMenuStock}
+                      onChange={(e) => setFormIsMenuStock(e.target.checked)}
+                    />
+                    <div className="h-5 w-5 rounded border-2 border-admin-card-border peer-checked:bg-brand-green peer-checked:border-brand-green transition-colors flex items-center justify-center">
+                      {formIsMenuStock && <Check className="h-3 w-3 text-white" />}
+                    </div>
                   </label>
-                  {formImagePreview && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => {
-                        setFormImageFile(null)
-                        setFormImagePreview(null)
-                      }}
-                      className="text-red-500 hover:text-red-600 h-auto py-1"
-                    >
-                      <X className="h-3 w-3 mr-1" />
-                      Remove
-                    </Button>
-                  )}
+                  <div className="space-y-0.5">
+                    <span className="text-sm font-medium">Is Menu Item?</span>
+                    <p className="text-xs text-admin-muted">
+                      Mark this item as a menu ingredient
+                    </p>
+                  </div>
+                </div>
+
+                {formIsMenuStock && (
+                  <div className="space-y-1">
+                    <Label className="text-xs">Menu Items <span className="text-red-500">*</span></Label>
+                    <MultiSearchableSelect
+                      options={menus.map((m) => ({ value: m.id, label: m.name }))}
+                      value={formMenuIds}
+                      onChange={setFormMenuIds}
+                      placeholder="Select menu items"
+                      searchPlaceholder="Search menus..."
+                    />
+                  </div>
+                )}
+
+                <div className="space-y-1 bg-red-50 border border-red-200 rounded-lg p-3">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-bold text-red-700">⚠</span>
+                    <Label className="text-xs text-red-700">Sourced from (KEYED parent supply)</Label>
+                  </div>
+                  <p className="text-xs text-red-600">For Pancake Eggs: choose Eggs. Allocation will deduct from the Eggs keyed pool.</p>
+                  <Select value={formSourceSupplyId || "__none__"} onValueChange={(v) => setFormSourceSupplyId(v === "__none__" ? "" : v)}>
+                    <SelectTrigger className="bg-white border-red-300"><SelectValue placeholder="None (normal stock)" /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="__none__">None (normal stock)</SelectItem>
+                      {items.filter((s) => s.sellingMode === "KEYED").map((s) => (
+                        <SelectItem key={s.id} value={s.id}>{s.name} (pool: {s.keyedStock ?? 0})</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </div>
               </div>
-            </div>
 
-            <div>
-              <Label className="text-xs">Assigned Departments <span className="text-red-500 text-base font-bold">*</span></Label>
-              <p className="text-xs text-admin-muted mb-2">Which departments can order this item?</p>
-              {departments.length > 0 ? (
-                <div className="flex flex-wrap gap-3">
-                  {departments.map((dept) => {
-                    const isSelected = selectedDepts.has(dept.id)
-                    return (
-                      <label
-                        key={dept.id}
-                        className={`flex items-center gap-2 px-3 py-1.5 rounded-md border cursor-pointer transition-colors ${
-                          isSelected
-                            ? "bg-admin-accent/10 border-admin-accent text-admin-header-text"
-                            : "border-admin-card-border text-admin-header-text/60 hover:bg-admin-content/50"
-                        }`}
-                      >
-                        <label className="relative cursor-pointer">
-                          <input
-                            type="checkbox"
-                            className="sr-only peer"
-                            checked={isSelected}
-                            onChange={(e) => {
-                              const next = new Set(selectedDepts)
-                              if (e.target.checked) {
-                                next.add(dept.id)
-                              } else {
-                                next.delete(dept.id)
-                              }
-                              setSelectedDepts(next)
-                            }}
-                          />
-                          <div className="h-4 w-4 rounded border-2 border-admin-card-border peer-checked:bg-brand-green peer-checked:border-brand-green transition-colors flex items-center justify-center">
-                            {isSelected && <Check className="h-2.5 w-2.5 text-white" />}
-                          </div>
-                        </label>
-                        {dept.name}
+              {/* Right column — image, departments, description */}
+              <div className="space-y-4">
+                <div className="space-y-1">
+                  <Label className="text-xs">Image</Label>
+                  <p className="text-xs text-admin-muted">JPEG, PNG, or WebP. Max 5MB.</p>
+                  <div className="flex items-start gap-4">
+                    <div className="h-20 w-20 rounded-lg border border-admin-card-border bg-admin-content flex items-center justify-center overflow-hidden shrink-0">
+                      {formImagePreview ? (
+                        <img src={formImagePreview} alt="Preview" className="h-full w-full object-cover" />
+                      ) : (
+                        <Package size={20} className="text-admin-muted/40" />
+                      )}
+                    </div>
+                    <div className="flex flex-col gap-2">
+                      <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-md border border-admin-card-border cursor-pointer hover:bg-admin-content/50 text-sm text-admin-header-text">
+                        Choose Image
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          className="hidden"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0]
+                            if (!file) return
+                            if (file.size > 5 * 1024 * 1024) {
+                              setSaveError("Image must be under 5MB")
+                              return
+                            }
+                            setFormImageFile(file)
+                            setFormImagePreview(URL.createObjectURL(file))
+                          }}
+                        />
                       </label>
-                    )
-                  })}
+                      {formImagePreview && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => {
+                            setFormImageFile(null)
+                            setFormImagePreview(null)
+                          }}
+                          className="text-red-500 hover:text-red-600 h-auto py-1"
+                        >
+                          <X className="h-3 w-3 mr-1" />
+                          Remove
+                        </Button>
+                      )}
+                    </div>
+                  </div>
                 </div>
-              ) : (
-                <p className="text-sm text-admin-muted italic">No departments available. Create departments first.</p>
-              )}
-            </div>
 
-            <div className="space-y-1">
-              <Label className="text-xs">Description</Label>
-              <Textarea
-                placeholder="Optional description"
-                value={formDescription}
-                onChange={(e) => setFormDescription(e.target.value)}
-                rows={2}
-              />
+                <div>
+                  <Label className="text-xs">Assigned Departments <span className="text-red-500 text-base font-bold">*</span></Label>
+                  <p className="text-xs text-admin-muted mb-2">Which departments can order this item?</p>
+                  {departments.length > 0 ? (
+                    <div className="flex flex-wrap gap-3">
+                      {departments.map((dept) => {
+                        const isSelected = selectedDepts.has(dept.id)
+                        return (
+                          <label
+                            key={dept.id}
+                            className={`flex items-center gap-2 px-3 py-1.5 rounded-md border cursor-pointer transition-colors ${
+                              isSelected
+                                ? "bg-admin-accent/10 border-admin-accent text-admin-header-text"
+                                : "border-admin-card-border text-admin-header-text/60 hover:bg-admin-content/50"
+                            }`}
+                          >
+                            <label className="relative cursor-pointer">
+                              <input
+                                type="checkbox"
+                                className="sr-only peer"
+                                checked={isSelected}
+                                onChange={(e) => {
+                                  const next = new Set(selectedDepts)
+                                  if (e.target.checked) {
+                                    next.add(dept.id)
+                                  } else {
+                                    next.delete(dept.id)
+                                  }
+                                  setSelectedDepts(next)
+                                }}
+                              />
+                              <div className="h-4 w-4 rounded border-2 border-admin-card-border peer-checked:bg-brand-green peer-checked:border-brand-green transition-colors flex items-center justify-center">
+                                {isSelected && <Check className="h-2.5 w-2.5 text-white" />}
+                              </div>
+                            </label>
+                            {dept.name}
+                          </label>
+                        )
+                      })}
+                    </div>
+                  ) : (
+                    <p className="text-sm text-admin-muted italic">No departments available. Create departments first.</p>
+                  )}
+                </div>
+
+                <div className="space-y-1">
+                  <Label className="text-xs">Description</Label>
+                  <Textarea
+                    placeholder="Optional description"
+                    value={formDescription}
+                    onChange={(e) => setFormDescription(e.target.value)}
+                    rows={2}
+                  />
+                </div>
+              </div>
             </div>
 
             {saveError && (
@@ -703,13 +759,21 @@ function StockView({ showAddModal, setShowAddModal }: { showAddModal: boolean; s
         open={!!editTarget}
         onClose={() => setEditTarget(null)}
         supplyId={editTarget?.id ?? null}
-        onSaved={loadStock}
+        onSaved={() => { void loadStock(); onChanged() }}
       />
 
       <StockSupplyDetailDialog
         open={!!detailTarget}
         onClose={() => setDetailTarget(null)}
         supplyId={detailTarget?.id ?? null}
+      />
+
+      <SourceAllocationModal
+        open={!!allocateTarget}
+        onClose={() => setAllocateTarget(null)}
+        supplyId={allocateTarget?.id ?? null}
+        title={allocateTarget?.name ?? "Pancake Eggs"}
+        onSaved={() => { void loadStock(); onChanged() }}
       />
     </div>
   )
