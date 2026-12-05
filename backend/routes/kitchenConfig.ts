@@ -20,6 +20,10 @@ const SUPPLY_SELECT = {
   platesPerUnit: true,
   sellingMode: true,
   keyedStock: true,
+  sourcedChildren: {
+    where: { isActive: true },
+    select: { id: true, name: true, sourcedStock: true },
+  },
   menus: {
     select: {
       platesPerServing: true,
@@ -49,11 +53,14 @@ const SUPPLY_SELECT = {
 type ConfigSupply = Prisma.StockSupplyGetPayload<{ select: typeof SUPPLY_SELECT }>;
 
 function serializeConfigItem(supply: ConfigSupply) {
-  const { menus, keyedStock, ...rest } = supply;
+  const { menus, keyedStock, sourcedChildren, ...rest } = supply;
+  const sourcedChildrenTotal = (sourcedChildren ?? []).reduce((sum, c) => sum + Number(c.sourcedStock ?? 0), 0);
   return {
     ...rest,
     // Decimal serialises to a string over JSON; the UI wants a number.
     keyedStock: Number(keyedStock),
+    sourcedChildrenTotal,
+    keyedTotal: Number(keyedStock) + sourcedChildrenTotal,
     // A dish fed by several supplies would need one factor per supply, so
     // surface them per link instead of collapsing to a menu id.
     menus: menus.map((link) => {
@@ -197,7 +204,10 @@ router.post("/:id/key", async (req, res) => {
 
     const supply = await prisma.stockSupply.findUnique({
       where: { id },
-      include: { menus: { select: { menuId: true } } },
+      include: {
+        menus: { select: { menuId: true } },
+        sourcedChildren: { where: { isActive: true }, select: { id: true, name: true, sourcedStock: true } },
+      },
     });
     if (!supply) return res.status(404).json({ error: "Stock supply not found" });
     if (supply.sellingMode !== "KEYED") {
@@ -205,7 +215,19 @@ router.post("/:id/key", async (req, res) => {
     }
 
     const amountBefore = Number(supply.keyedStock);
-    const amountAfter = Math.round(parsed * 100) / 100;
+    // Treat keyed-in amount as TOTAL eggs on hand. Any amount already allocated to
+    // sourced children (e.g. Pancake Eggs) is automatically reserved, so the pool
+    // (remaining adjustable eggs) balances without manual adjustment.
+    const totalSourced = (supply.sourcedChildren ?? []).reduce((sum, c) => sum + Number(c.sourcedStock ?? 0), 0);
+    const keyedTotal = Math.round(parsed * 100) / 100;
+    if (keyedTotal < totalSourced) {
+      return res.status(400).json({
+        error: `Cannot key less than already allocated to sourced items (${totalSourced}). Allocated: ${totalSourced}, keyed: ${keyedTotal}`,
+        code: "BELOW_SOURCED_ALLOCATIONS",
+        totalSourced,
+      });
+    }
+    const amountAfter = Math.round((keyedTotal - totalSourced) * 100) / 100;
     const delta = Math.round((amountAfter - amountBefore) * 100) / 100;
 
     // Retrieved outside the tx: a keyed top-up/reduction while the order-taking

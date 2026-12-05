@@ -367,6 +367,12 @@ interface StockSupply {
   sellingMode?: SellingMode;
   /** KEYED only: the hand-keyed pool value (plates). */
   keyedStock?: number;
+  /** Parent KEYED supply this item is sourced from (e.g. Pancake Eggs <- Eggs). */
+  sourceSupplyId?: string | null;
+  sourceSupplyName?: string | null;
+  sourceSupply?: { id: string; name: string; keyedStock: number; sellingMode: SellingMode; unit: string } | null;
+  /** Sourced balance allocated/approved from the parent (pieces). */
+  sourcedStock?: number;
   createdAt: string;
   updatedAt: string;
   menus?: { id: string; name: string }[];
@@ -384,6 +390,7 @@ interface StockSupplyCreateData {
   menuIds?: string[];
   departmentIds?: string[];
   sellingMode?: SellingMode;
+  sourceSupplyId?: string | null;
 }
 
 interface StockSupplyUpdateData {
@@ -398,6 +405,7 @@ interface StockSupplyUpdateData {
   menuIds?: string[];
   departmentIds?: string[];
   sellingMode?: SellingMode;
+  sourceSupplyId?: string | null;
 }
 
 type StockRequestStatus = "PENDING" | "PARTIAL" | "COMPLETED";
@@ -787,6 +795,10 @@ interface KitchenConfigItem {
   sellingMode: SellingMode;
   /** KEYED supplies only: the hand-keyed sellable pool (plates). */
   keyedStock: number;
+  /** Total sourced/allocated to child supplies (e.g. Pancake Eggs). */
+  sourcedChildrenTotal?: number;
+  /** keyedStock + sourcedChildrenTotal (total eggs on hand). */
+  keyedTotal?: number;
   menus: {
     id: string;
     name: string;

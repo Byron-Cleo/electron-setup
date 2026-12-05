@@ -286,7 +286,7 @@ router.post("/", async (req, res) => {
   const cook = await prisma.user.findUnique({ where: { id: cookedById } });
   if (!cook) return res.status(400).json({ error: "Cook not found" });
 
-  // Calculate kitchen inventory: total received (fulfilled) - total already cooked (per batch)
+  // Calculate kitchen inventory: sourced balance or fulfilled - already cooked - returned
   const totalFulfilled = await prisma.stockFulfillmentItem.aggregate({
     _sum: { quantityDelivered: true },
     where: { stockRequestItem: { stockSupplyId } },
@@ -295,10 +295,25 @@ router.post("/", async (req, res) => {
     _sum: { quantityCooked: true },
     where: { stockSupplyId },
   });
+  const totalReturned = await prisma.stockReturn.aggregate({
+    _sum: { quantityReturned: true },
+    where: { stockSupplyId },
+  });
 
   const received = Number(totalFulfilled._sum.quantityDelivered ?? 0);
-  const cooked = Number(totalAlreadyCooked._sum.quantityCooked ?? 0);
-  const kitchenInventory = received - cooked;
+  const cookedAll = Number(totalAlreadyCooked._sum.quantityCooked ?? 0);
+  const returnedAll = Number(totalReturned._sum.quantityReturned ?? 0);
+
+  let kitchenInventory: number;
+  if (stockSupply.sourceSupplyId) {
+    // For sourced supplies: sourcedStock already accounts for returns (they decrement it)
+    // Kitchen pending = current pool - cooked from current allocation
+    const cookedAtAllocation = Number(stockSupply.cookedAtAllocation ?? 0);
+    const cookedFromCurrent = Math.max(0, cookedAll - cookedAtAllocation);
+    kitchenInventory = Math.max(0, Number(stockSupply.sourcedStock ?? 0) - cookedFromCurrent);
+  } else {
+    kitchenInventory = received - cookedAll - returnedAll;
+  }
   const qtyToCook = Number(quantityCooked);
 
   if (qtyToCook > kitchenInventory) {
@@ -348,23 +363,36 @@ router.post("/", async (req, res) => {
   });
   const nextBatch = (lastBatch?.batchNumber ?? 0) + 1;
 
-  const record = await prisma.cookingRecord.create({
-    data: {
-      stockSupplyId,
-      quantityCooked: qtyToCook,
-      platesExpected,
-      platesActual: finalPlatesActual,
-      platesPreSystemSold: preSystemSoldValue,
-      cookedById,
-      notes,
-      shiftId,
-      batchNumber: nextBatch,
-      // Freeze the engine onto the batch. Changing a supply's mode later must
-      // not retroactively reinterpret what an already-cooked tray meant, so the
-      // batch carries its own copy rather than reading through to the supply.
-      sellingMode: stockSupply.sellingMode,
-    },
-    include: RECORD_INCLUDE,
+  // Use transaction to also decrement sourcedStock for sourced supplies
+  const result = await prisma.$transaction(async (tx) => {
+    const record = await tx.cookingRecord.create({
+      data: {
+        stockSupplyId,
+        quantityCooked: qtyToCook,
+        platesExpected,
+        platesActual: finalPlatesActual,
+        platesPreSystemSold: preSystemSoldValue,
+        cookedById,
+        notes,
+        shiftId,
+        batchNumber: nextBatch,
+        sellingMode: stockSupply.sellingMode,
+      },
+      include: RECORD_INCLUDE,
+    });
+
+    // For sourced supplies (SHARED with sourceSupplyId), decrement sourcedStock and currentStock
+    if (stockSupply.sourceSupplyId) {
+      await tx.stockSupply.update({
+        where: { id: stockSupplyId },
+        data: {
+          sourcedStock: { decrement: qtyToCook },
+          currentStock: { decrement: qtyToCook },
+        },
+      });
+    }
+
+    return record;
   });
 
   // A SHARED batch becomes sellable through every linked dish immediately, so
@@ -375,7 +403,7 @@ router.post("/", async (req, res) => {
   }
 
   emitPoolUpdated();
-  res.status(201).json(record);
+  res.status(201).json(result);
 });
 
 // POST /api/cooking-records/:id/allocate - Set the batch's per-menu plate splits

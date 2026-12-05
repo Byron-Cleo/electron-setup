@@ -291,6 +291,21 @@ model StockSupply {
   // KEYED engine only: the admin-keyed sellable pool (in plates), shared by
   // every linked dish. Ignored for ALLOCATED/SHARED (those derive from batches).
   keyedStock            Decimal                 @default(0) @db.Decimal(12, 2)
+  // Sourced-supply link: a child (e.g. Pancake Eggs) is carved out of a parent
+  // KEYED supply (e.g. Eggs). The child's reserved/received balance lives in
+  // sourcedStock; the parent's keyedStock is the shared remainder (source of truth).
+  sourceSupplyId        String?                 @db.Uuid
+  sourceSupply          StockSupply?            @relation("StockSupplySource", fields: [sourceSupplyId], references: [id], onDelete: SetNull)
+  sourcedChildren       StockSupply[]           @relation("StockSupplySource")
+  sourcedStock          Decimal                 @default(0) @db.Decimal(12, 2)
+  // For sourced supplies (e.g. Pancake Eggs carved from KEYED Eggs): the total
+  // cooked amount at the time of the last allocation. Used to compute "cooked
+  // from current allocation" = totalCookedAll - cookedAtAllocation.
+  cookedAtAllocation    Decimal                 @default(0) @db.Decimal(12, 2)
+  // For sourced supplies: the total returned amount at the time of the last
+  // allocation. Used to compute "returned from current allocation" =
+  // totalReturnedAll - returnedAtAllocation.
+  returnedAtAllocation  Decimal                 @default(0) @db.Decimal(12, 2)
   CookingRecord         CookingRecord[]
   DepartmentStockSupply DepartmentStockSupply[]
   StockRequestItem      StockRequestItem[]

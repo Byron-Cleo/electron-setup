@@ -229,6 +229,13 @@ export async function deleteStockSupply(id: string) {
   return apiFetch(`/stock-supplies/${id}`, { method: "DELETE" })
 }
 
+export async function allocateSourceSupply(id: string, amount: number, reason?: string, userId?: string) {
+  return apiFetch(`/stock-supplies/${id}/source-allocation`, {
+    method: "POST",
+    body: JSON.stringify({ amount, reason, userId }),
+  })
+}
+
 // ─── Stock Requests ──────────────────────────────────────────────────────────
 
 export async function getPendingStockRequestCount(): Promise<number> {
