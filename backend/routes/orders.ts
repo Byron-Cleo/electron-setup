@@ -161,18 +161,27 @@ router.get("/", async (req, res) => {
     where = { orderNumber: n };
   }
 
+  // Pagination params: limit (default 100), offset (default 0)
+  const limit = Math.min(Number(req.query.limit) || 100, 100);
+  const offset = Number(req.query.offset) || 0;
+
   try {
-    const orders = await prisma.order.findMany({
-      where,
-      orderBy: { createdAt: "desc" },
-      include: {
-        OrderItem: { include: { Starch: true, Vegetable: true } },
-        User: { select: { name: true } },
-        Customer: { select: { id: true, name: true, phone: true } },
-        voidedOrder: { select: { id: true, orderNumber: true } },
-      },
-    });
-    res.json(orders);
+    const [orders, total] = await Promise.all([
+      prisma.order.findMany({
+        where,
+        orderBy: { createdAt: "desc" },
+        take: limit,
+        skip: offset,
+        include: {
+          OrderItem: { include: { Starch: true, Vegetable: true } },
+          User: { select: { name: true } },
+          Customer: { select: { id: true, name: true, phone: true } },
+          voidedOrder: { select: { id: true, orderNumber: true } },
+        },
+      }),
+      prisma.order.count({ where }),
+    ]);
+    res.json({ orders, total });
   } catch (e) {
     console.error("Error listing orders:", e);
     res.status(500).json({ error: "Failed to list orders" });
@@ -561,11 +570,18 @@ router.post("/:id/unpaid-ack", async (req, res) => {
       return res.status(400).json({ error: "Voided orders cannot be marked as unpaid" });
     }
 
-    const updateData: any = {
-        unpaidAcknowledged: true,
-        unpaidAcknowledgedById: acknowledgedById,
-        unpaidAcknowledgedAt: new Date(),
-      };
+    const updateData: {
+      unpaidAcknowledged: boolean
+      unpaidAcknowledgedById: string
+      unpaidAcknowledgedAt: Date
+      customerId?: string
+      customerAssignedById?: string
+      customerAssignedAt?: Date
+    } = {
+      unpaidAcknowledged: true,
+      unpaidAcknowledgedById: acknowledgedById,
+      unpaidAcknowledgedAt: new Date(),
+    };
     if (customerId) {
       const customerExists = await prisma.customer.findUnique({ where: { id: customerId } });
       if (!customerExists) {

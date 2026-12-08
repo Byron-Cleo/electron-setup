@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
-import { Eye, Ban, Receipt, XCircle, Wallet, ArrowRight, ArrowLeft, ArrowUp, Banknote, Landmark, Lock, Smartphone, Printer } from "lucide-react"
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { Eye, Ban, Receipt, XCircle, Wallet, ArrowRight, ArrowLeft, ArrowUp, Banknote, Landmark, Lock, Smartphone, Printer, Loader2 } from "lucide-react"
 import { Heading } from "@/components/ui/heading"
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
@@ -19,7 +19,6 @@ import { cn, formatElapsed, elapsedSeverity, ELAPSED_SEVERITY_CLASS, unpaidMarke
 import { PARTIAL_METHOD, isPartialMethod, formatPaymentMethod, validateSplit, allocateBatchSplit, type PaymentMethodValue } from "@/lib/payment"
 import { useAuthStore } from "@/stores/auth"
 import { useUserRoles } from "@/hooks/useUserRoles"
-import { usePagination } from "@/hooks/usePagination"
 import { useLiveRefresh } from "@/hooks/useLiveRefresh"
 import BackButton from "@/components/shared/BackButton"
 import CurrentShiftIndicator from "@/components/shared/CurrentShiftIndicator"
@@ -28,6 +27,34 @@ import { Label } from "@/components/ui/label"
 import { Checkbox } from "@/components/ui/checkbox"
 import { DatePicker } from "@/components/ui/date-picker"
 import CustomerPickerDialog from "@/components/admin/CustomerPickerDialog"
+
+function LoadingSpinner({
+  size = "md",
+  text,
+  className,
+}: {
+  size?: "sm" | "md" | "lg"
+  text?: string
+  className?: string
+}) {
+  const sizeClass = size === "sm" ? "h-4 w-4" : size === "lg" ? "h-8 w-8" : "h-6 w-6"
+  return (
+    <div className={cn("flex flex-col items-center justify-center gap-2 py-4", className)}>
+      <Loader2 className={cn("animate-spin text-admin-muted", sizeClass)} />
+      {text && <p className="text-sm text-admin-muted">{text}</p>}
+    </div>
+  )
+}
+
+function StatCardSkeleton({ label }: { label: string }) {
+  return (
+    <Card className="p-6">
+      <div className="flex min-h-[88px] items-center justify-center">
+        <LoadingSpinner size="md" text={`Loading ${label}...`} className="py-0" />
+      </div>
+    </Card>
+  )
+}
 
 function money(amount: number): string {
   return `KSH ${amount.toLocaleString("en-KE")}`
@@ -47,6 +74,22 @@ function opDayLabel(iso?: string): string {
   if (!iso) return "—"
   const [y, m, d] = iso.slice(0, 10).split("-").map(Number)
   return `${String(d).padStart(2, "0")}/${String(m).padStart(2, "0")}/${y}`
+}
+
+interface CashierPreloadData {
+  orders: Order[]
+  shiftTypeById: Map<string, string>
+  shiftOpDayById: Map<string, string>
+  currentShiftType: string | undefined
+  isLoading: boolean
+}
+
+const CashierPreloadContext = createContext<CashierPreloadData | null>(null)
+
+function useCashierPreload() {
+  const ctx = useContext(CashierPreloadContext)
+  if (!ctx) throw new Error("useCashierPreload must be used within CashierPreloadProvider")
+  return ctx
 }
 
 /** Age of an unpaid event ("45m", "6h 20m", "3d 4h") with chase urgency colouring. */
@@ -329,6 +372,10 @@ function Cashier() {
   const [selectedVoidstring, setSelectedVoidstring] = useState<string | undefined>()
   const [selectedOperationDay, setSelectedOperationDay] = useState<string | undefined>()
   const [currentstring, setCurrentstring] = useState<string | undefined>()
+  const [preloadOrders, setPreloadOrders] = useState<Order[]>([])
+  const [preloadShiftTypeById, setPreloadShiftTypeById] = useState<Map<string, string>>(new Map())
+  const [preloadShiftOpDayById, setPreloadShiftOpDayById] = useState<Map<string, string>>(new Map())
+  const [preloadLoading, setPreloadLoading] = useState(true)
   const user = useAuthStore((s) => s.user)
   const isCashier = isPlainCashier(user)
 
@@ -355,50 +402,95 @@ function Cashier() {
 
   useLiveRefresh(["shift.opened", "shift.closed"], refreshCurrentShift)
 
+  // Uniform server-side preload: fetch current shift data on Cashier mount
+  useEffect(() => {
+    let cancelled = false
+    async function preloadCurrentShift() {
+      setPreloadLoading(true)
+      try {
+        const [result, shiftsData] = await Promise.all([
+          getOrders({ shiftId: currentstring, limit: 50, offset: 0 }),
+          listShifts()
+        ])
+        if (cancelled) return
+        const allOrders = 'orders' in result ? result.orders : result
+
+        const shiftTypeById = new Map(shiftsData.map((s) => [s.id, s.type]))
+        const shiftOpDayById = new Map(shiftsData.map((s) => [s.id, s.operationDay.split("T")[0]]))
+
+        setPreloadOrders(allOrders)
+        setPreloadShiftTypeById(shiftTypeById)
+        setPreloadShiftOpDayById(shiftOpDayById)
+      } catch (err) {
+        console.warn("Failed to preload current shift:", err)
+      } finally {
+        if (!cancelled) setPreloadLoading(false)
+      }
+    }
+    preloadCurrentShift()
+    return () => { cancelled = true }
+  }, [currentstring])
+
+  const preloadData = useMemo(() => ({
+    orders: preloadOrders,
+    shiftTypeById: preloadShiftTypeById,
+    shiftOpDayById: preloadShiftOpDayById,
+    currentShiftType: currentstring,
+    isLoading: preloadLoading,
+  }), [preloadOrders, preloadShiftTypeById, preloadShiftOpDayById, currentstring, preloadLoading])
+
   return (
-    <div className="space-y-2">
-      <Heading as="h1" className="text-admin-header-text">
-        Cashier
-      </Heading>
+    <CashierPreloadContext.Provider value={preloadData}>
+      <div className="space-y-2">
+        <Heading as="h1" className="text-admin-header-text">
+          Cashier
+        </Heading>
 
-      <CurrentShiftIndicator roles={["cashier"]} />
+        <div className="flex items-center justify-between gap-4">
+          {view !== "dashboard" && (
+            <BackButton onClick={() => {
+              if (view === "orders") {
+                setView("orders-entry")
+              } else if (view === "payment") {
+                setView("payment-entry")
+              } else if (view === "void") {
+                setView("void-entry")
+              } else {
+                setView("dashboard")
+                setSelectedstring(undefined)
+                setSelectedPaymentstring(undefined)
+                setSelectedVoidstring(undefined)
+              }
+            }} />
+          )}
+          <div className="flex-1">
+            <CurrentShiftIndicator roles={["cashier", "admin", "manager"]} />
+          </div>
+        </div>
 
-      {view !== "dashboard" && (
-        <BackButton onClick={() => {
-          if (view === "orders") {
-            setView("orders-entry")
-          } else if (view === "payment") {
-            setView("payment-entry")
-          } else if (view === "void") {
-            setView("void-entry")
-          } else {
-            setView("dashboard")
-            setSelectedstring(undefined)
-            setSelectedPaymentstring(undefined)
-            setSelectedVoidstring(undefined)
-          }
-        }} />
-      )}
-
-      {view === "dashboard" && <DashboardView onNavigate={(v, s) => { setView(v); if (v === "orders-entry") setSelectedstring(s); if (v === "payment-entry") setSelectedPaymentstring(s); if (v === "void-entry") setSelectedVoidstring(s); }} />}
-      {view === "orders-entry" && <OrdersEntryView isCashier={isCashier} currentstring={currentstring} onSelectShift={(s, op) => { setSelectedstring(s); setSelectedOperationDay(op); setView("orders") }} />}
-      {view === "orders" && <OrdersView shiftType={selectedstring} operationDay={selectedOperationDay} />}
-      {view === "payment-entry" && <PaymentEntryView isCashier={isCashier} currentstring={currentstring} onSelectShift={(s, op) => { setSelectedPaymentstring(s); setSelectedOperationDay(op); setView("payment") }} />}
-      {view === "payment" && <PaymentView shiftType={selectedPaymentstring} operationDay={selectedOperationDay} />}
-      {view === "void-entry" && <VoidEntryView isCashier={isCashier} currentstring={currentstring} onSelectShift={(s, op) => { setSelectedVoidstring(s); setSelectedOperationDay(op); setView("void") }} />}
-      {view === "void" && <VoidView shiftType={selectedVoidstring} operationDay={selectedOperationDay} />}
-    </div>
+        {view === "dashboard" && <DashboardView onNavigate={(v, s) => { setView(v); if (v === "orders-entry") setSelectedstring(s); if (v === "payment-entry") setSelectedPaymentstring(s); if (v === "void-entry") setSelectedVoidstring(s); }} />}
+        {view === "orders-entry" && <OrdersEntryView isCashier={isCashier} currentstring={currentstring} onSelectShift={(s, op) => { setSelectedstring(s); setSelectedOperationDay(op); setView("orders") }} />}
+        {view === "orders" && <OrdersView shiftType={selectedstring} operationDay={selectedOperationDay} />}
+        {view === "payment-entry" && <PaymentEntryView isCashier={isCashier} currentstring={currentstring} onSelectShift={(s, op) => { setSelectedPaymentstring(s); setSelectedOperationDay(op); setView("payment") }} />}
+        {view === "payment" && <PaymentView shiftType={selectedPaymentstring} operationDay={selectedOperationDay} />}
+        {view === "void-entry" && <VoidEntryView isCashier={isCashier} currentstring={currentstring} onSelectShift={(s, op) => { setSelectedVoidstring(s); setSelectedOperationDay(op); setView("void") }} />}
+        {view === "void" && <VoidView shiftType={selectedVoidstring} operationDay={selectedOperationDay} />}
+      </div>
+    </CashierPreloadContext.Provider>
   )
 }
 
 function DashboardView({ onNavigate }: { onNavigate: (v: CashierView, shiftType?: string) => void }) {
   const [counts, setCounts] = useState({ total: 0, unpaid: 0, voided: 0, dayShift: 0, nightShift: 0 })
+  const [loading, setLoading] = useState(true)
   const user = useAuthStore((s) => s.user)
   const isCashier = isPlainCashier(user)
+  const { shiftTypeById: preloadShiftTypeById } = useCashierPreload()
 
   const refreshCounts = useCallback(async () => {
     try {
-      const [orders, shifts] = await Promise.all([getOrders(), listShifts()])
+      const [result, shifts] = await Promise.all([getOrders({ limit: 10000 }), listShifts()])
+      const orders = 'orders' in result ? result.orders : result
 
       const shiftTypeById = new Map(shifts.map((s) => [s.id, s.type]))
 
@@ -418,32 +510,69 @@ function DashboardView({ onNavigate }: { onNavigate: (v: CashierView, shiftType?
   useEffect(() => {
     let cancelled = false
     async function loadData() {
+      setLoading(true)
       try {
-        const [orders, shifts] = await Promise.all([getOrders(), listShifts()])
-        if (cancelled) return
+        // Use preloaded shift data if available to avoid calling listShifts()
+        let shiftTypeById: Map<string, string>
+        if (preloadShiftTypeById.size > 0) {
+          shiftTypeById = preloadShiftTypeById
+          // Only fetch orders, not shifts
+          const result = await getOrders({ limit: 10000 })
+          const orders = 'orders' in result ? result.orders : result
 
-        const shiftTypeById = new Map(shifts.map((s) => [s.id, s.type]))
+          if (cancelled) return
 
-        const dayShiftOrders = orders.filter((o) => o.shiftId && shiftTypeById.get(o.shiftId) === "DAY")
-        const nightShiftOrders = orders.filter((o) => o.shiftId && shiftTypeById.get(o.shiftId) === "NIGHT")
+          const dayShiftOrders = orders.filter((o) => o.shiftId && shiftTypeById.get(o.shiftId) === "DAY")
+          const nightShiftOrders = orders.filter((o) => o.shiftId && shiftTypeById.get(o.shiftId) === "NIGHT")
 
-        setCounts({
-          total: orders.length,
-          unpaid: orders.filter((o) => !o.isPaid && !o.isVoid).length,
-          voided: orders.filter((o) => o.isVoid).length,
-          dayShift: dayShiftOrders.length,
-          nightShift: nightShiftOrders.length,
-        })
-      } catch { /* ignore */ }
+          setCounts({
+            total: orders.length,
+            unpaid: orders.filter((o) => !o.isPaid && !o.isVoid).length,
+            voided: orders.filter((o) => o.isVoid).length,
+            dayShift: dayShiftOrders.length,
+            nightShift: nightShiftOrders.length,
+          })
+        } else {
+          // Fallback: fetch both orders and shifts
+          const [result, shifts] = await Promise.all([getOrders({ limit: 10000 }), listShifts()])
+          if (cancelled) return
+          const orders = 'orders' in result ? result.orders : result
+
+          shiftTypeById = new Map(shifts.map((s) => [s.id, s.type]))
+
+          const dayShiftOrders = orders.filter((o) => o.shiftId && shiftTypeById.get(o.shiftId) === "DAY")
+          const nightShiftOrders = orders.filter((o) => o.shiftId && shiftTypeById.get(o.shiftId) === "NIGHT")
+
+          setCounts({
+            total: orders.length,
+            unpaid: orders.filter((o) => !o.isPaid && !o.isVoid).length,
+            voided: orders.filter((o) => o.isVoid).length,
+            dayShift: dayShiftOrders.length,
+            nightShift: nightShiftOrders.length,
+          })
+        }
+      } catch { /* ignore */ } finally {
+        if (!cancelled) setLoading(false)
+      }
     }
     loadData()
     return () => { cancelled = true }
-  }, [])
+  }, [preloadShiftTypeById])
 
   useLiveRefresh(
     ["order.created", "order.paid", "order.voided", "order.unpaid-ack", "order.unpaid-ack-undo", "shift.opened", "shift.closed", "order.customer-assigned", "order.customer-unassigned"],
     refreshCounts
   )
+
+  if (loading) {
+    return (
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+        <StatCardSkeleton label="Orders" />
+        <StatCardSkeleton label="Payments" />
+        <StatCardSkeleton label="Voids" />
+      </div>
+    )
+  }
 
   return (
     <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
@@ -650,27 +779,78 @@ function OrdersEntryView({ onSelectShift, isCashier, currentstring }: { onSelect
   const [shiftConfigs, setShiftConfigs] = useState<{ id: string; type: string; autoOpenTime: string; autoCloseTime: string; isActive: boolean }[]>([])
   const [opDays, setOpDays] = useState<Record<string, string>>({})
   const [unpaidCount, setUnpaidCount] = useState(0)
+  const [configsLoading, setConfigsLoading] = useState(true)
+  const { orders: preloadOrders, shiftTypeById: preloadShiftTypeById, shiftOpDayById: preloadShiftOpDayById, isLoading: preloadLoading } = useCashierPreload()
+
+  // Fetch shift configs (always needed for schedules) - independent of preload
   useEffect(() => {
-    getShiftConfigs().then(setShiftConfigs).catch(() => {})
-    getUnpaidOrderCount().then(setUnpaidCount).catch(() => {})
-    listShifts()
-      .then((shifts) => {
-        // Prefer the shift that is actually running: the newest operationDay
-        // can belong to a shift that already closed while a new one opened
-        // under the same type, and picking that stale day would scope the
-        // whole cashier view to a closed shift's orders.
-        const byType: Record<string, string> = {}
-        for (const s of shifts) {
-          const existing = byType[s.type]
-          if (!existing || s.operationDay > existing) byType[s.type] = s.operationDay
-        }
-        for (const s of shifts) {
-          if (s.isOpen) byType[s.type] = s.operationDay
-        }
-        setOpDays(byType)
-      })
-      .catch(() => {})
+    let cancelled = false
+    async function loadConfigs() {
+      setConfigsLoading(true)
+      try {
+        const configs = await getShiftConfigs()
+        if (cancelled) return
+        setShiftConfigs(configs)
+      } catch {
+        /* ignore */
+      } finally {
+        if (!cancelled) setConfigsLoading(false)
+      }
+    }
+    void loadConfigs()
+    return () => { cancelled = true }
   }, [])
+
+  // Use preloaded data for shifts and unpaid count when available
+  useEffect(() => {
+    if (preloadOrders.length > 0 && preloadShiftTypeById.size > 0 && preloadShiftOpDayById.size > 0) {
+      // Calculate unpaid count from preloaded orders
+      const unpaid = preloadOrders.filter((o) => !o.isPaid && !o.isVoid).length
+      setUnpaidCount(unpaid)
+
+      // Build opDays from preloaded shift data
+      const byType: Record<string, string> = {}
+      preloadShiftTypeById.forEach((type, shiftId) => {
+        const day = preloadShiftOpDayById.get(shiftId)
+        if (day) {
+          const existing = byType[type]
+          if (!existing || day > existing) byType[type] = day
+        }
+      })
+      setOpDays(byType)
+    }
+  }, [preloadOrders, preloadShiftTypeById, preloadShiftOpDayById])
+
+  // Fallback: if preload never completes, fetch shifts and count
+  useEffect(() => {
+    if (preloadLoading) return // wait for preload to finish or fail
+    if (preloadOrders.length === 0 || preloadShiftTypeById.size === 0 || preloadShiftOpDayById.size === 0) {
+      let cancelled = false
+      async function fallbackLoad() {
+        try {
+          const [count, shifts] = await Promise.all([
+            getUnpaidOrderCount(),
+            listShifts(),
+          ])
+          if (cancelled) return
+          setUnpaidCount(count)
+          const byType: Record<string, string> = {}
+          for (const s of shifts) {
+            const existing = byType[s.type]
+            if (!existing || s.operationDay > existing) byType[s.type] = s.operationDay
+          }
+          for (const s of shifts) {
+            if (s.isOpen) byType[s.type] = s.operationDay
+          }
+          setOpDays(byType)
+        } catch {
+          /* ignore */
+        }
+      }
+      void fallbackLoad()
+      return () => { cancelled = true }
+    }
+  }, [preloadLoading, preloadOrders, preloadShiftTypeById, preloadShiftOpDayById])
 
   function isDisabled(shift: string) {
     if (isCashier && !!currentstring && shift !== currentstring) return true
@@ -684,20 +864,29 @@ function OrdersEntryView({ onSelectShift, isCashier, currentstring }: { onSelect
       if (currentstring && b.type === currentstring) return 1
       return b.autoOpenTime.localeCompare(a.autoOpenTime)
     })
+  // Show loading only while shift configs are loading AND preload data isn't ready
+  const showLoading = configsLoading && (preloadLoading || preloadOrders.length === 0)
+
   return (
     <div className="space-y-4">
-      {activeConfigs.length > 0 && <Heading as="h2" className="text-admin-header-text text-center text-xl">Select Shift Orders</Heading>}
-      {activeConfigs.length === 0 && (
-        <Card className="border-red-500/30 bg-red-50/40 shadow-red-100/40">
-          <CardContent className="p-5 flex flex-col items-center gap-2 text-center">
-            <Lock className="h-6 w-6 text-red-600" />
-            <p className="text-sm font-semibold text-red-700">No shifts configured</p>
-            <p className="text-xs text-red-600/80">Contact manager to configure shift schedules.</p>
-          </CardContent>
-        </Card>
-      )}
-      {activeConfigs.length > 0 && (
-        <ShiftEntryRow>
+      {showLoading ? (
+        <div className="flex items-center justify-center min-h-[220px]">
+          <LoadingSpinner size="lg" text="Loading shifts…" />
+        </div>
+      ) : (
+        <>
+          {activeConfigs.length > 0 && <Heading as="h2" className="text-admin-header-text text-center text-xl">Select Shift Orders</Heading>}
+          {activeConfigs.length === 0 && (
+            <Card className="border-red-500/30 bg-red-50/40 shadow-red-100/40">
+              <CardContent className="p-5 flex flex-col items-center gap-2 text-center">
+                <Lock className="h-6 w-6 text-red-600" />
+                <p className="text-sm font-semibold text-red-700">No shifts configured</p>
+                <p className="text-xs text-red-600/80">Contact manager to configure shift schedules.</p>
+              </CardContent>
+            </Card>
+          )}
+          {activeConfigs.length > 0 && (
+            <ShiftEntryRow>
           {activeConfigs.map((c) => (
             <ShiftEntryCard
               key={c.id}
@@ -727,12 +916,16 @@ function OrdersEntryView({ onSelectShift, isCashier, currentstring }: { onSelect
             onClick={() => onSelectShift(undefined, undefined)}
           />
         </ShiftEntryRow>
+          )}
+        </>
       )}
     </div>
   )
 }
 
 function OrdersView({ shiftType, operationDay }: { shiftType?: string; operationDay?: string }) {
+  const { orders: preloadOrders, shiftTypeById: preloadShiftTypeById, shiftOpDayById: preloadShiftOpDayById } = useCashierPreload()
+
   const [orders, setOrders] = useState<Order[]>([])
   const [shiftOpDayById, setShiftOpDayById] = useState<Map<string, string>>(new Map())
   const [loading, setLoading] = useState(true)
@@ -745,8 +938,34 @@ function OrdersView({ shiftType, operationDay }: { shiftType?: string; operation
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null)
   const [printingOrderId, setPrintingOrderId] = useState<string | null>(null)
   const [printNotice, setPrintNotice] = useState("")
+  const [loadedCount, setLoadedCount] = useState(0)
+  const [hasMore, setHasMore] = useState(true)
+  const [currentPage, setCurrentPage] = useState(1)
+  const PAGE_SIZE = 20
+  const DISPLAY_PAGE_SIZE = 20
   const user = useAuthStore((s) => s.user)
   const roleByUserId = useUserRoles()
+
+  // Initialize from preload data when available
+  useEffect(() => {
+    if (preloadOrders.length > 0 && preloadShiftTypeById.size > 0 && preloadShiftOpDayById.size > 0) {
+      const scopedDay = operationDay?.split("T")[0]
+      const filteredOrders = shiftType
+        ? preloadOrders.filter(
+            (o) =>
+              o.shiftId &&
+              preloadShiftTypeById.get(o.shiftId) === shiftType &&
+              (!scopedDay || preloadShiftOpDayById.get(o.shiftId) === scopedDay)
+          )
+        : preloadOrders
+
+      setOrders(filteredOrders)
+      setShiftOpDayById(preloadShiftOpDayById)
+      setLoadedCount(filteredOrders.length)
+      setHasMore(preloadOrders.length >= PAGE_SIZE)
+      setLoading(false)
+    }
+  }, [preloadOrders, preloadShiftTypeById, preloadShiftOpDayById, shiftType, operationDay])
 
   // A live-event refresh runs silently: the table keeps its rows on screen and
   // the new order simply appears, instead of the view unmounting behind a
@@ -758,8 +977,11 @@ function OrdersView({ shiftType, operationDay }: { shiftType?: string; operation
       setError("")
     }
     try {
-      const [allOrders, shiftsData] = await Promise.all([getOrders(), listShifts()])
-
+      const [result, shiftsData] = await Promise.all([
+        getOrders({ shiftId: undefined, limit: PAGE_SIZE, offset: 0 }),
+        listShifts()
+      ])
+      const allOrders = 'orders' in result ? result.orders : result
       const shiftTypeById = new Map(shiftsData.map((s) => [s.id, s.type]))
       const shiftOpDayById = new Map(shiftsData.map((s) => [s.id, s.operationDay.split("T")[0]]))
       const scopedDay = operationDay?.split("T")[0]
@@ -774,6 +996,8 @@ function OrdersView({ shiftType, operationDay }: { shiftType?: string; operation
 
       setOrders(filteredOrders)
       setShiftOpDayById(shiftOpDayById)
+      setLoadedCount(PAGE_SIZE)
+      setHasMore(allOrders.length === PAGE_SIZE)
     } catch (err) {
       // A failed background refresh keeps the last good rows on screen.
       if (!silent) setError(err instanceof Error ? err.message : "Failed to load orders")
@@ -783,14 +1007,40 @@ function OrdersView({ shiftType, operationDay }: { shiftType?: string; operation
     }
   }, [shiftType, operationDay])
 
+  const loadMore = useCallback(async () => {
+    if (!hasMore || loading) return
+    try {
+      const result = await getOrders({ shiftId: undefined, limit: PAGE_SIZE, offset: loadedCount })
+      const newOrders = 'orders' in result ? result.orders : result
+      if (newOrders.length === 0) {
+        setHasMore(false)
+        return
+      }
+      setOrders(prev => [...prev, ...newOrders])
+      setLoadedCount(prev => prev + PAGE_SIZE)
+      if (newOrders.length < PAGE_SIZE) setHasMore(false)
+    } catch (err) {
+      console.warn("Failed to load more orders:", err)
+    }
+  }, [loadedCount, loading, hasMore])
+
+  // Initial load - only if preload data not available
   useEffect(() => {
+    // If preload already provided data, skip this fetch
+    if (orders.length > 0 || (preloadOrders.length > 0 && preloadShiftTypeById.size > 0 && preloadShiftOpDayById.size > 0)) {
+      return
+    }
     let cancelled = false
     async function loadOrders() {
       setLoading(true)
       setError("")
       try {
-        const [allOrders, shiftsData] = await Promise.all([getOrders(), listShifts()])
+        const [result, shiftsData] = await Promise.all([
+          getOrders({ limit: PAGE_SIZE, offset: 0 }),
+          listShifts()
+        ])
         if (cancelled) return
+        const allOrders = 'orders' in result ? result.orders : result
 
         const shiftTypeById = new Map(shiftsData.map((s) => [s.id, s.type]))
         const shiftOpDayById = new Map(shiftsData.map((s) => [s.id, s.operationDay.split("T")[0]]))
@@ -806,6 +1056,8 @@ function OrdersView({ shiftType, operationDay }: { shiftType?: string; operation
 
         setOrders(filteredOrders)
         setShiftOpDayById(shiftOpDayById)
+        setLoadedCount(PAGE_SIZE)
+        setHasMore(allOrders.length === PAGE_SIZE)
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : "Failed to load orders")
       } finally {
@@ -814,7 +1066,7 @@ function OrdersView({ shiftType, operationDay }: { shiftType?: string; operation
     }
     loadOrders()
     return () => { cancelled = true }
-  }, [shiftType, operationDay])
+  }, [shiftType, operationDay, preloadOrders, preloadShiftTypeById, preloadShiftOpDayById, orders.length])
 
   useLiveRefresh(
     ["order.created", "order.paid", "order.voided", "order.unpaid-ack", "order.unpaid-ack-undo", "order.customer-assigned", "order.customer-unassigned"],
@@ -889,15 +1141,20 @@ function OrdersView({ shiftType, operationDay }: { shiftType?: string; operation
     BATCH: orders.filter((o) => o.isPaid && o.paymentType === "BATCH").length,
   }), [orders])
 
-  const {
-    currentPage,
-    totalPages,
-    paginatedItems,
-    nextPage,
-    prevPage,
-    canNext,
-    canPrev,
-  } = usePagination(filtered)
+  // Pagination: slice filtered data for current page
+  const totalPages = Math.max(1, Math.ceil(filtered.length / DISPLAY_PAGE_SIZE))
+  const displayedOrders = useMemo(() => {
+    const start = (currentPage - 1) * DISPLAY_PAGE_SIZE
+    return filtered.slice(start, start + DISPLAY_PAGE_SIZE)
+  }, [filtered, currentPage])
+
+  const goToPrevPage = () => setCurrentPage(p => Math.max(1, p - 1))
+  const goToNextPage = () => setCurrentPage(p => Math.min(totalPages, p + 1))
+
+  // Reset to page 1 when filters change (activeTab, search, date)
+  useEffect(() => {
+    setCurrentPage(1)
+  }, [activeTab, searchInput, selectedDate, shiftType, operationDay])
 
   async function handleAssignCustomer(customerId: string) {
     if (!pickerOrder || !user) return
@@ -1141,7 +1398,11 @@ function OrdersView({ shiftType, operationDay }: { shiftType?: string; operation
 
   return (
     <div className="space-y-4">
-      {loading && <p className="text-sm text-admin-muted">Loading orders...</p>}
+      {loading && (
+        <div className="flex items-center justify-center py-8">
+          <LoadingSpinner text="Loading Orders" />
+        </div>
+      )}
       {error && <p className="text-sm text-red-600">{error}</p>}
       {printNotice && <p className="text-sm text-amber-600">{printNotice}</p>}
 
@@ -1187,38 +1448,53 @@ function OrdersView({ shiftType, operationDay }: { shiftType?: string; operation
       </div>
 
       {!loading && !error && (
-        <DataTable
-          columns={columnsForOrdersTab(activeTab, Boolean(shiftType))}
-          data={paginatedItems}
-          renderCell={renderCell}
-          keyExtractor={(order) => order.id}
-          emptyMessage="No orders found"
-          pagination={{
-            currentPage,
-            totalPages,
-            onPrev: prevPage,
-            onNext: nextPage,
-            canPrev,
-            canNext,
-          }}
-          header={
-            <div className="flex items-center gap-2">
-              <Input
-                placeholder="Search by order number..."
-                value={searchInput}
-                onChange={(e) => setSearchInput(e.target.value)}
-                className="max-w-sm"
-              />
-              {!shiftType && (
-                <DatePicker
-                  value={selectedDate}
-                  onChange={setSelectedDate}
-                  placeholder="Filter by date"
-                />
-              )}
-            </div>
-          }
-        />
+        <>
+          <DataTable
+            columns={columnsForOrdersTab(activeTab, Boolean(shiftType))}
+            data={displayedOrders}
+            renderCell={renderCell}
+            keyExtractor={(order) => order.id}
+            emptyMessage="No orders found"
+            header={
+              <div className="flex items-center justify-between gap-2 w-full">
+                <div className="flex items-center gap-2 flex-1">
+                  <Input
+                    placeholder="Search by order number..."
+                    value={searchInput}
+                    onChange={(e) => setSearchInput(e.target.value)}
+                    className="max-w-sm"
+                  />
+                  {!shiftType && (
+                    <DatePicker
+                      value={selectedDate}
+                      onChange={setSelectedDate}
+                      placeholder="Filter by date"
+                    />
+                  )}
+                </div>
+                {hasMore && (
+                  <Button
+                    variant="default"
+                    size="sm"
+                    onClick={loadMore}
+                    disabled={loading}
+                    className="whitespace-nowrap bg-orange-500 text-white hover:bg-orange-600 disabled:bg-orange-300"
+                  >
+                    {loading ? "Loading..." : loadedCount >= 100 ? "Load next 20 (past 100)..." : `Load next 20 of 100...`}
+                  </Button>
+                )}
+              </div>
+            }
+            pagination={{
+              currentPage,
+              totalPages,
+              onPrev: goToPrevPage,
+              onNext: goToNextPage,
+              canPrev: currentPage > 1,
+              canNext: currentPage < totalPages,
+            }}
+          />
+        </>
       )}
 
       <Dialog open={detailOrder !== null} onOpenChange={(open) => { if (!open) setDetailOrder(null) }}>
@@ -1328,26 +1604,71 @@ function OrdersView({ shiftType, operationDay }: { shiftType?: string; operation
 function VoidEntryView({ onSelectShift, isCashier, currentstring }: { onSelectShift: (shiftType: string | undefined, operationDay?: string) => void; isCashier: boolean; currentstring?: string }) {
   const [shiftConfigs, setShiftConfigs] = useState<{ id: string; type: string; autoOpenTime: string; autoCloseTime: string; isActive: boolean }[]>([])
   const [opDays, setOpDays] = useState<Record<string, string>>({})
+  const [configsLoading, setConfigsLoading] = useState(true)
+  const { shiftTypeById: preloadShiftTypeById, shiftOpDayById: preloadShiftOpDayById, isLoading: preloadLoading } = useCashierPreload()
+
+  // Fetch shift configs (always needed for schedules) - independent of preload
   useEffect(() => {
-    getShiftConfigs().then(setShiftConfigs).catch(() => {})
-    listShifts()
-      .then((shifts) => {
-        // Prefer the shift that is actually running: the newest operationDay
-        // can belong to a shift that already closed while a new one opened
-        // under the same type, and picking that stale day would scope the
-        // whole cashier view to a closed shift's orders.
-        const byType: Record<string, string> = {}
-        for (const s of shifts) {
-          const existing = byType[s.type]
-          if (!existing || s.operationDay > existing) byType[s.type] = s.operationDay
-        }
-        for (const s of shifts) {
-          if (s.isOpen) byType[s.type] = s.operationDay
-        }
-        setOpDays(byType)
-      })
-      .catch(() => {})
+    let cancelled = false
+    async function loadConfigs() {
+      setConfigsLoading(true)
+      try {
+        const configs = await getShiftConfigs()
+        if (cancelled) return
+        setShiftConfigs(configs)
+      } catch {
+        /* ignore */
+      } finally {
+        if (!cancelled) setConfigsLoading(false)
+      }
+    }
+    void loadConfigs()
+    return () => { cancelled = true }
   }, [])
+
+  // Use preloaded data for shifts when available
+  useEffect(() => {
+    if (preloadShiftTypeById.size > 0 && preloadShiftOpDayById.size > 0) {
+      // Build opDays from preloaded shift data
+      const byType: Record<string, string> = {}
+      preloadShiftTypeById.forEach((type, shiftId) => {
+        const day = preloadShiftOpDayById.get(shiftId)
+        if (day) {
+          const existing = byType[type]
+          if (!existing || day > existing) byType[type] = day
+        }
+      })
+      setOpDays(byType)
+    }
+  }, [preloadShiftTypeById, preloadShiftOpDayById])
+
+  // Fallback: if preload never completes, fetch shifts
+  useEffect(() => {
+    if (preloadLoading) return // wait for preload to finish or fail
+    if (preloadShiftTypeById.size === 0 || preloadShiftOpDayById.size === 0) {
+      let cancelled = false
+      async function fallbackLoad() {
+        try {
+          const shifts = await listShifts()
+          if (cancelled) return
+          const byType: Record<string, string> = {}
+          for (const s of shifts) {
+            const existing = byType[s.type]
+            if (!existing || s.operationDay > existing) byType[s.type] = s.operationDay
+          }
+          for (const s of shifts) {
+            if (s.isOpen) byType[s.type] = s.operationDay
+          }
+          setOpDays(byType)
+        } catch {
+          /* ignore */
+        }
+      }
+      void fallbackLoad()
+      return () => { cancelled = true }
+    }
+  }, [preloadLoading, preloadShiftTypeById, preloadShiftOpDayById])
+
   function isDisabled(shift: string) {
     if (isCashier && !!currentstring && shift !== currentstring) return true
     if (!opDays[shift]) return true
@@ -1360,20 +1681,29 @@ function VoidEntryView({ onSelectShift, isCashier, currentstring }: { onSelectSh
       if (currentstring && b.type === currentstring) return 1
       return b.autoOpenTime.localeCompare(a.autoOpenTime)
     })
+  // Show loading only while shift configs are loading AND preload data isn't ready
+  const showLoading = configsLoading && (preloadLoading || preloadShiftTypeById.size === 0)
+
   return (
     <div className="space-y-4">
-      {activeConfigs.length > 0 && <Heading as="h2" className="text-admin-header-text text-center text-xl">Select Shift Voids</Heading>}
-      {activeConfigs.length === 0 && (
-        <Card className="border-red-500/30 bg-red-50/40 shadow-red-100/40">
-          <CardContent className="p-5 flex flex-col items-center gap-2 text-center">
-            <Lock className="h-6 w-6 text-red-600" />
-            <p className="text-sm font-semibold text-red-700">No shifts configured</p>
-            <p className="text-xs text-red-600/80">Contact manager to configure shift schedules.</p>
-          </CardContent>
-        </Card>
-      )}
-      {activeConfigs.length > 0 && (
-        <ShiftEntryRow>
+      {showLoading ? (
+        <div className="flex items-center justify-center min-h-[220px]">
+          <LoadingSpinner size="lg" text="Loading shifts…" />
+        </div>
+      ) : (
+        <>
+          {activeConfigs.length > 0 && <Heading as="h2" className="text-admin-header-text text-center text-xl">Select Shift Voids</Heading>}
+          {activeConfigs.length === 0 && (
+            <Card className="border-red-500/30 bg-red-50/40 shadow-red-100/40">
+              <CardContent className="p-5 flex flex-col items-center gap-2 text-center">
+                <Lock className="h-6 w-6 text-red-600" />
+                <p className="text-sm font-semibold text-red-700">No shifts configured</p>
+                <p className="text-xs text-red-600/80">Contact manager to configure shift schedules.</p>
+              </CardContent>
+            </Card>
+          )}
+          {activeConfigs.length > 0 && (
+            <ShiftEntryRow>
           {activeConfigs.map((c) => (
             <ShiftEntryCard
               key={c.id}
@@ -1390,6 +1720,8 @@ function VoidEntryView({ onSelectShift, isCashier, currentstring }: { onSelectSh
             />
           ))}
         </ShiftEntryRow>
+          )}
+        </>
       )}
     </div>
   )
@@ -1398,6 +1730,7 @@ function VoidEntryView({ onSelectShift, isCashier, currentstring }: { onSelectSh
 function VoidView({ shiftType, operationDay }: { shiftType?: string; operationDay?: string }) {
   const user = useAuthStore((s) => s.user)
   const isCashier = isPlainCashier(user)
+  const { orders: preloadOrders, shiftTypeById: preloadShiftTypeById, shiftOpDayById: preloadShiftOpDayById } = useCashierPreload()
 
   const [orders, setOrders] = useState<Order[]>([])
   const [shiftOpDayById, setShiftOpDayById] = useState<Map<string, string>>(new Map())
@@ -1408,6 +1741,33 @@ function VoidView({ shiftType, operationDay }: { shiftType?: string; operationDa
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null)
   const [voidReason, setVoidReason] = useState("")
   const [voiding, setVoiding] = useState(false)
+  const [loadedCount, setLoadedCount] = useState(0)
+  const [hasMore, setHasMore] = useState(true)
+  const [currentPage, setCurrentPage] = useState(1)
+  const PAGE_SIZE = 20
+  const DISPLAY_PAGE_SIZE = 20
+
+  // Initialize from preload data when available
+  useEffect(() => {
+    if (preloadOrders.length > 0 && preloadShiftTypeById.size > 0 && preloadShiftOpDayById.size > 0) {
+      const scopedDay = operationDay?.split("T")[0]
+      const voidableOrders = preloadOrders.filter((o) => !o.isPaid && !o.isVoid)
+      const filteredOrders = shiftType
+        ? voidableOrders.filter(
+            (o) =>
+              o.shiftId &&
+              preloadShiftTypeById.get(o.shiftId) === shiftType &&
+              (!scopedDay || preloadShiftOpDayById.get(o.shiftId) === scopedDay)
+          )
+        : voidableOrders
+
+      setOrders(filteredOrders)
+      setShiftOpDayById(preloadShiftOpDayById)
+      setLoadedCount(filteredOrders.length)
+      setHasMore(preloadOrders.length >= PAGE_SIZE)
+      setLoading(false)
+    }
+  }, [preloadOrders, preloadShiftTypeById, preloadShiftOpDayById, shiftType, operationDay])
 
   // Silent on live events so a new order never blanks the voidable list the
   // cashier is working through.
@@ -1415,7 +1775,11 @@ function VoidView({ shiftType, operationDay }: { shiftType?: string; operationDa
     const silent = options?.silent === true
     if (!silent) setLoading(true)
     try {
-      const [allOrders, shiftsData] = await Promise.all([getOrders(), listShifts()])
+      const [result, shiftsData] = await Promise.all([
+        getOrders({ limit: PAGE_SIZE, offset: 0 }),
+        listShifts()
+      ])
+      const allOrders = 'orders' in result ? result.orders : result
 
       const shiftTypeById = new Map(shiftsData.map((s) => [s.id, s.type]))
       const shiftOpDayByIdMap = new Map(shiftsData.map((s) => [s.id, s.operationDay.split("T")[0]]))
@@ -1432,6 +1796,8 @@ function VoidView({ shiftType, operationDay }: { shiftType?: string; operationDa
 
       setOrders(filteredOrders)
       setShiftOpDayById(shiftOpDayByIdMap)
+      setLoadedCount(PAGE_SIZE)
+      setHasMore(allOrders.length === PAGE_SIZE)
     } catch (err) {
       if (!silent) setError(err instanceof Error ? err.message : "Failed to load orders")
       else console.warn("Silent void-list refresh failed:", err)
@@ -1440,14 +1806,40 @@ function VoidView({ shiftType, operationDay }: { shiftType?: string; operationDa
     }
   }, [shiftType, operationDay])
 
+  const loadMore = useCallback(async () => {
+    if (!hasMore || loading) return
+    try {
+      const result = await getOrders({ limit: PAGE_SIZE, offset: loadedCount })
+      const newOrders = 'orders' in result ? result.orders : result
+      if (newOrders.length === 0) {
+        setHasMore(false)
+        return
+      }
+      setOrders(prev => [...prev, ...newOrders])
+      setLoadedCount(prev => prev + PAGE_SIZE)
+      if (newOrders.length < PAGE_SIZE) setHasMore(false)
+    } catch (err) {
+      console.warn("Failed to load more orders:", err)
+    }
+  }, [loadedCount, loading, hasMore])
+
+  // Initial load - only if preload data not available
   useEffect(() => {
-    let cancelled = false
     if (isCashier) return
+    // If preload already provided data, skip this fetch
+    if (orders.length > 0 || (preloadOrders.length > 0 && preloadShiftTypeById.size > 0 && preloadShiftOpDayById.size > 0)) {
+      return
+    }
+    let cancelled = false
     async function loadOrders() {
       setLoading(true)
       try {
-        const [allOrders, shiftsData] = await Promise.all([getOrders(), listShifts()])
+        const [result, shiftsData] = await Promise.all([
+          getOrders({ limit: PAGE_SIZE, offset: 0 }),
+          listShifts()
+        ])
         if (cancelled) return
+        const allOrders = 'orders' in result ? result.orders : result
 
         const shiftTypeById = new Map(shiftsData.map((s) => [s.id, s.type]))
         const shiftOpDayByIdMap = new Map(shiftsData.map((s) => [s.id, s.operationDay.split("T")[0]]))
@@ -1464,6 +1856,8 @@ function VoidView({ shiftType, operationDay }: { shiftType?: string; operationDa
 
         setOrders(filteredOrders)
         setShiftOpDayById(shiftOpDayByIdMap)
+        setLoadedCount(PAGE_SIZE)
+        setHasMore(allOrders.length === PAGE_SIZE)
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : "Failed to load orders")
       } finally {
@@ -1472,7 +1866,7 @@ function VoidView({ shiftType, operationDay }: { shiftType?: string; operationDa
     }
     loadOrders()
     return () => { cancelled = true }
-  }, [isCashier, shiftType, operationDay])
+  }, [isCashier, shiftType, operationDay, preloadOrders, preloadShiftTypeById, preloadShiftOpDayById, orders.length])
 
   useLiveRefresh(
     ["order.created", "order.paid", "order.voided", "order.unpaid-ack", "order.unpaid-ack-undo", "order.customer-assigned", "order.customer-unassigned"],
@@ -1496,15 +1890,20 @@ function VoidView({ shiftType, operationDay }: { shiftType?: string; operationDa
     return source
   }, [orders, searchInput, selectedDate, shiftType, shiftOpDayById])
 
-  const {
-    currentPage,
-    totalPages,
-    paginatedItems,
-    nextPage,
-    prevPage,
-    canNext,
-    canPrev,
-  } = usePagination(filtered)
+  // Pagination: slice filtered data for current page
+  const totalPages = Math.max(1, Math.ceil(filtered.length / DISPLAY_PAGE_SIZE))
+  const displayedOrders = useMemo(() => {
+    const start = (currentPage - 1) * DISPLAY_PAGE_SIZE
+    return filtered.slice(start, start + DISPLAY_PAGE_SIZE)
+  }, [filtered, currentPage])
+
+  const goToPrevPage = () => setCurrentPage(p => Math.max(1, p - 1))
+  const goToNextPage = () => setCurrentPage(p => Math.min(totalPages, p + 1))
+
+  // Reset to page 1 when filters change (search, date)
+  useEffect(() => {
+    setCurrentPage(1)
+  }, [searchInput, selectedDate, shiftType, operationDay])
 
   if (isCashier) {
     return (
@@ -1576,7 +1975,11 @@ function VoidView({ shiftType, operationDay }: { shiftType?: string; operationDa
 
   return (
     <div className="space-y-4">
-      {loading && <p className="text-sm text-admin-muted">Loading orders...</p>}
+      {loading && (
+        <div className="flex items-center justify-center py-8">
+          <LoadingSpinner text="Loading Voids" />
+        </div>
+      )}
       {error && <p className="text-sm text-red-600">{error}</p>}
 
       {!loading && !error && (
@@ -1595,38 +1998,53 @@ function VoidView({ shiftType, operationDay }: { shiftType?: string; operationDa
       )}
 
       {!loading && !error && (
-        <DataTable
-          columns={VOID_COLUMNS}
-          data={paginatedItems}
-          renderCell={renderCell}
-          keyExtractor={(order) => order.id}
-          emptyMessage="No voidable orders found"
-          pagination={{
-            currentPage,
-            totalPages,
-            onPrev: prevPage,
-            onNext: nextPage,
-            canPrev,
-            canNext,
-          }}
-          header={
-            <div className="flex items-center gap-2">
-              <Input
-                placeholder="Search by order number..."
-                value={searchInput}
-                onChange={(e) => setSearchInput(e.target.value)}
-                className="max-w-sm"
-              />
-              {!shiftType && (
-                <DatePicker
-                  value={selectedDate}
-                  onChange={setSelectedDate}
-                  placeholder="Filter by date"
-                />
-              )}
-            </div>
-          }
-        />
+        <>
+          <DataTable
+            columns={VOID_COLUMNS}
+            data={displayedOrders}
+            renderCell={renderCell}
+            keyExtractor={(order) => order.id}
+            emptyMessage="No voidable orders found"
+            header={
+              <div className="flex items-center justify-between gap-2 w-full">
+                <div className="flex items-center gap-2 flex-1">
+                  <Input
+                    placeholder="Search by order number..."
+                    value={searchInput}
+                    onChange={(e) => setSearchInput(e.target.value)}
+                    className="max-w-sm"
+                  />
+                  {!shiftType && (
+                    <DatePicker
+                      value={selectedDate}
+                      onChange={setSelectedDate}
+                      placeholder="Filter by date"
+                    />
+                  )}
+                </div>
+                {hasMore && (
+                  <Button
+                    variant="default"
+                    size="sm"
+                    onClick={loadMore}
+                    disabled={loading}
+                    className="whitespace-nowrap bg-orange-500 text-white hover:bg-orange-600 disabled:bg-orange-300"
+                  >
+                    {loading ? "Loading..." : loadedCount >= 100 ? "Load next 20 (past 100)..." : `Load next 20 of 100...`}
+                  </Button>
+                )}
+              </div>
+            }
+            pagination={{
+              currentPage,
+              totalPages,
+              onPrev: goToPrevPage,
+              onNext: goToNextPage,
+              canPrev: currentPage > 1,
+              canNext: currentPage < totalPages,
+            }}
+          />
+        </>
       )}
 
       <Dialog open={selectedOrder !== null} onOpenChange={(open) => { if (!open) { setSelectedOrder(null); setVoidReason("") } }}>
@@ -1721,27 +2139,79 @@ function PaymentEntryView({ onSelectShift, isCashier, currentstring }: { onSelec
   const [shiftConfigs, setShiftConfigs] = useState<{ id: string; type: string; autoOpenTime: string; autoCloseTime: string; isActive: boolean }[]>([])
   const [opDays, setOpDays] = useState<Record<string, string>>({})
   const [unpaidCount, setUnpaidCount] = useState(0)
+  const [configsLoading, setConfigsLoading] = useState(true)
+  const { orders: preloadOrders, shiftTypeById: preloadShiftTypeById, shiftOpDayById: preloadShiftOpDayById, isLoading: preloadLoading } = useCashierPreload()
+
+  // Fetch shift configs (always needed for schedules) - independent of preload
   useEffect(() => {
-    getShiftConfigs().then(setShiftConfigs).catch(() => {})
-    getUnpaidOrderCount().then(setUnpaidCount).catch(() => {})
-    listShifts()
-      .then((shifts) => {
-        // Prefer the shift that is actually running: the newest operationDay
-        // can belong to a shift that already closed while a new one opened
-        // under the same type, and picking that stale day would scope the
-        // whole cashier view to a closed shift's orders.
-        const byType: Record<string, string> = {}
-        for (const s of shifts) {
-          const existing = byType[s.type]
-          if (!existing || s.operationDay > existing) byType[s.type] = s.operationDay
-        }
-        for (const s of shifts) {
-          if (s.isOpen) byType[s.type] = s.operationDay
-        }
-        setOpDays(byType)
-      })
-      .catch(() => {})
+    let cancelled = false
+    async function loadConfigs() {
+      setConfigsLoading(true)
+      try {
+        const configs = await getShiftConfigs()
+        if (cancelled) return
+        setShiftConfigs(configs)
+      } catch {
+        /* ignore */
+      } finally {
+        if (!cancelled) setConfigsLoading(false)
+      }
+    }
+    void loadConfigs()
+    return () => { cancelled = true }
   }, [])
+
+  // Use preloaded data for shifts and unpaid count when available
+  useEffect(() => {
+    if (preloadOrders.length > 0 && preloadShiftTypeById.size > 0 && preloadShiftOpDayById.size > 0) {
+      // Calculate unpaid count from preloaded orders
+      const unpaid = preloadOrders.filter((o) => !o.isPaid && !o.isVoid).length
+      setUnpaidCount(unpaid)
+
+      // Build opDays from preloaded shift data
+      const byType: Record<string, string> = {}
+      preloadShiftTypeById.forEach((type, shiftId) => {
+        const day = preloadShiftOpDayById.get(shiftId)
+        if (day) {
+          const existing = byType[type]
+          if (!existing || day > existing) byType[type] = day
+        }
+      })
+      setOpDays(byType)
+    }
+  }, [preloadOrders, preloadShiftTypeById, preloadShiftOpDayById])
+
+  // Fallback: if preload never completes, fetch shifts and count
+  useEffect(() => {
+    if (preloadLoading) return // wait for preload to finish or fail
+    if (preloadOrders.length === 0 || preloadShiftTypeById.size === 0 || preloadShiftOpDayById.size === 0) {
+      let cancelled = false
+      async function fallbackLoad() {
+        try {
+          const [count, shifts] = await Promise.all([
+            getUnpaidOrderCount(),
+            listShifts(),
+          ])
+          if (cancelled) return
+          setUnpaidCount(count)
+          const byType: Record<string, string> = {}
+          for (const s of shifts) {
+            const existing = byType[s.type]
+            if (!existing || s.operationDay > existing) byType[s.type] = s.operationDay
+          }
+          for (const s of shifts) {
+            if (s.isOpen) byType[s.type] = s.operationDay
+          }
+          setOpDays(byType)
+        } catch {
+          /* ignore */
+        }
+      }
+      void fallbackLoad()
+      return () => { cancelled = true }
+    }
+  }, [preloadLoading, preloadOrders, preloadShiftTypeById, preloadShiftOpDayById])
+
   function isDisabled(shift: string) {
     if (isCashier && !!currentstring && shift !== currentstring) return true
     if (!opDays[shift]) return true
@@ -1754,20 +2224,29 @@ function PaymentEntryView({ onSelectShift, isCashier, currentstring }: { onSelec
       if (currentstring && b.type === currentstring) return 1
       return b.autoOpenTime.localeCompare(a.autoOpenTime)
     })
+  // Show loading only while shift configs are loading AND preload data isn't ready
+  const showLoading = configsLoading && (preloadLoading || preloadOrders.length === 0)
+
   return (
     <div className="space-y-4">
-      {activeConfigs.length > 0 && <Heading as="h2" className="text-admin-header-text text-center text-xl">Select Shift Payments</Heading>}
-      {activeConfigs.length === 0 && (
-        <Card className="border-red-500/30 bg-red-50/40 shadow-red-100/40">
-          <CardContent className="p-5 flex flex-col items-center gap-2 text-center">
-            <Lock className="h-6 w-6 text-red-600" />
-            <p className="text-sm font-semibold text-red-700">No shifts configured</p>
-            <p className="text-xs text-red-600/80">Contact manager to configure shift schedules.</p>
-          </CardContent>
-        </Card>
-      )}
-      {activeConfigs.length > 0 && (
-        <ShiftEntryRow>
+      {showLoading ? (
+        <div className="flex items-center justify-center min-h-[220px]">
+          <LoadingSpinner size="lg" text="Loading shifts…" />
+        </div>
+      ) : (
+        <>
+          {activeConfigs.length > 0 && <Heading as="h2" className="text-admin-header-text text-center text-xl">Select Shift Payments</Heading>}
+          {activeConfigs.length === 0 && (
+            <Card className="border-red-500/30 bg-red-50/40 shadow-red-100/40">
+              <CardContent className="p-5 flex flex-col items-center gap-2 text-center">
+                <Lock className="h-6 w-6 text-red-600" />
+                <p className="text-sm font-semibold text-red-700">No shifts configured</p>
+                <p className="text-xs text-red-600/80">Contact manager to configure shift schedules.</p>
+              </CardContent>
+            </Card>
+          )}
+          {activeConfigs.length > 0 && (
+            <ShiftEntryRow>
           {activeConfigs.map((c) => (
             <ShiftEntryCard
               key={c.id}
@@ -1797,12 +2276,16 @@ function PaymentEntryView({ onSelectShift, isCashier, currentstring }: { onSelec
             onClick={() => onSelectShift(undefined, undefined)}
           />
         </ShiftEntryRow>
+          )}
+        </>
       )}
     </div>
   )
 }
 
 function PaymentView({ shiftType, operationDay }: { shiftType?: string; operationDay?: string }) {
+  const { orders: preloadOrders, shiftTypeById: preloadShiftTypeById, shiftOpDayById: preloadShiftOpDayById } = useCashierPreload()
+
   const [orders, setOrders] = useState<Order[]>([])
   const [shiftOpDayById, setShiftOpDayById] = useState<Map<string, string>>(new Map())
   const [loading, setLoading] = useState(true)
@@ -1834,8 +2317,33 @@ function PaymentView({ shiftType, operationDay }: { shiftType?: string; operatio
   // row — surfaced as a jump button instead of a forced scroll.
   const [newOrderCount, setNewOrderCount] = useState(0)
   const tableBodyRef = useRef<HTMLDivElement | null>(null)
+  const [loadedCount, setLoadedCount] = useState(0)
+  const [hasMore, setHasMore] = useState(true)
+  const PAGE_SIZE = 50
   const user = useAuthStore((s) => s.user)
   const roleByUserId = useUserRoles()
+
+  // Initialize from preload data when available
+  useEffect(() => {
+    if (preloadOrders.length > 0 && preloadShiftTypeById.size > 0 && preloadShiftOpDayById.size > 0) {
+      const scopedDay = operationDay?.split("T")[0]
+      const unpaidOrders = preloadOrders.filter((o) => !o.isPaid && !o.isVoid)
+      const filteredOrders = shiftType
+        ? unpaidOrders.filter(
+            (o) =>
+              o.shiftId &&
+              preloadShiftTypeById.get(o.shiftId) === shiftType &&
+              (!scopedDay || preloadShiftOpDayById.get(o.shiftId) === scopedDay)
+          )
+        : unpaidOrders
+
+      setOrders(filteredOrders)
+      setShiftOpDayById(preloadShiftOpDayById)
+      setLoadedCount(filteredOrders.length)
+      setHasMore(preloadOrders.length >= PAGE_SIZE)
+      setLoading(false)
+    }
+  }, [preloadOrders, preloadShiftTypeById, preloadShiftOpDayById, shiftType, operationDay])
 
   // Silent on live events: a waiter placing an order adds a row to the table
   // in place, with no unmount, no "Loading orders..." flash, and no
@@ -1848,7 +2356,11 @@ function PaymentView({ shiftType, operationDay }: { shiftType?: string; operatio
     const silent = options?.silent === true
     if (!silent) setLoading(true)
     try {
-      const [allOrders, shiftsData] = await Promise.all([getOrders(), listShifts()])
+      const [result, shiftsData] = await Promise.all([
+        getOrders({ limit: 50, offset: 0 }),
+        listShifts()
+      ])
+      const allOrders = 'orders' in result ? result.orders : result
 
       const shiftTypeById = new Map(shiftsData.map((s) => [s.id, s.type]))
       const shiftOpDayByIdMap = new Map(shiftsData.map((s) => [s.id, s.operationDay.split("T")[0]]))
@@ -1874,6 +2386,8 @@ function PaymentView({ shiftType, operationDay }: { shiftType?: string; operatio
 
       setOrders(filteredOrders)
       setShiftOpDayById(shiftOpDayByIdMap)
+      setLoadedCount(PAGE_SIZE)
+      setHasMore(allOrders.length === PAGE_SIZE)
       return added
     } catch (err) {
       if (!silent) setError(err instanceof Error ? err.message : "Failed to load orders")
@@ -1884,13 +2398,39 @@ function PaymentView({ shiftType, operationDay }: { shiftType?: string; operatio
     }
   }, [shiftType, operationDay, payCategory, orders])
 
+  const loadMore = useCallback(async () => {
+    if (!hasMore || loading) return
+    try {
+      const result = await getOrders({ limit: PAGE_SIZE, offset: loadedCount })
+      const newOrders = 'orders' in result ? result.orders : result
+      if (newOrders.length === 0) {
+        setHasMore(false)
+        return
+      }
+      setOrders(prev => [...prev, ...newOrders])
+      setLoadedCount(prev => prev + PAGE_SIZE)
+      if (newOrders.length < PAGE_SIZE) setHasMore(false)
+    } catch (err) {
+      console.warn("Failed to load more orders:", err)
+    }
+  }, [loadedCount, loading, hasMore])
+
+  // Initial load - only if preload data not available
   useEffect(() => {
+    // If preload already provided data, skip this fetch
+    if (orders.length > 0 || (preloadOrders.length > 0 && preloadShiftTypeById.size > 0 && preloadShiftOpDayById.size > 0)) {
+      return
+    }
     let cancelled = false
     async function loadOrders() {
       setLoading(true)
       try {
-        const [allOrders, shiftsData] = await Promise.all([getOrders(), listShifts()])
+        const [result, shiftsData] = await Promise.all([
+          getOrders({ limit: 50, offset: 0 }),
+          listShifts()
+        ])
         if (cancelled) return
+        const allOrders = 'orders' in result ? result.orders : result
 
         const shiftTypeById = new Map(shiftsData.map((s) => [s.id, s.type]))
         const shiftOpDayByIdMap = new Map(shiftsData.map((s) => [s.id, s.operationDay.split("T")[0]]))
@@ -1907,6 +2447,8 @@ function PaymentView({ shiftType, operationDay }: { shiftType?: string; operatio
 
         setOrders(filteredOrders)
         setShiftOpDayById(shiftOpDayByIdMap)
+        setLoadedCount(50)
+        setHasMore(allOrders.length === 50)
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : "Failed to load orders")
       } finally {
@@ -1915,7 +2457,7 @@ function PaymentView({ shiftType, operationDay }: { shiftType?: string; operatio
     }
     loadOrders()
     return () => { cancelled = true }
-  }, [shiftType, operationDay])
+  }, [shiftType, operationDay, preloadOrders, preloadShiftTypeById, preloadShiftOpDayById, orders.length])
 
   // New orders sort newest-first, so a fresh order lands on row 1. When the
   // cashier has scrolled down inside the 30-row list they would not see it —
@@ -1980,16 +2522,6 @@ function PaymentView({ shiftType, operationDay }: { shiftType?: string; operatio
   // badge, so the number can be traced: sidebar → All Shifts card → this
   // category. Payment view orders are already !isPaid && !isVoid.
   const markedCount = useMemo(() => orders.filter((o) => o.unpaidAcknowledged).length, [orders])
-
-  const {
-    currentPage,
-    totalPages,
-    paginatedItems,
-    nextPage,
-    prevPage,
-    canNext,
-    canPrev,
-  } = usePagination(filtered, { pageSize: 30 })
 
   const accumulatedTotal = useMemo(
     () => selectedOrders.reduce((sum, o) => sum + Number(o.totalPrice), 0),
@@ -2241,61 +2773,58 @@ function PaymentView({ shiftType, operationDay }: { shiftType?: string; operatio
 
   return (
     <div className="space-y-4">
-      {loading && <p className="text-sm text-admin-muted">Loading orders...</p>}
+      {loading && (
+        <div className="flex items-center justify-center py-8">
+          <LoadingSpinner text="Loading Payments" />
+        </div>
+      )}
       {error && <p className="text-sm text-red-600">{error}</p>}
 
       {!loading && !error && (
-        <DataTable
-          columns={paymentColumns}
-          data={paginatedItems}
-          renderCell={renderCell}
-          keyExtractor={(order) => order.id}
-          emptyMessage="No unpaid orders found"
-          dense
-          bodyMaxHeight="calc(100vh - 320px)"
-          bodyRef={tableBodyRef}
-          pagination={{
-            currentPage,
-            totalPages,
-            onPrev: prevPage,
-            onNext: nextPage,
-            canPrev,
-            canNext,
-          }}
-          header={
-            // One toolbar row: category tabs on the left, search + actions on
-            // the right. The shift is already known from the card the cashier
-            // clicked, so no title row is spent on it — the space goes to rows.
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                {([
-                  { key: "NEW" as const, label: "New Orders" },
-                  { key: "MARKED" as const, label: "Marked Unpaid" },
-                ]).map((tab) => (
-                  <button
-                    key={tab.key}
-                    onClick={() => setPayCategory(tab.key)}
-                    className={`inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold uppercase transition-colors ${
-                      payCategory === tab.key
-                        ? tab.key === "NEW"
-                          ? "bg-green-100 text-green-700"
-                          : "bg-red-100 text-red-700"
-                        : tab.key === "NEW"
-                        ? "text-green-400 hover:text-green-600"
-                        : "text-red-400 hover:text-red-600"
-                    }`}
-                  >
-                    {tab.label}
-                    {tab.key === "MARKED" && markedCount > 0 && (
-                      <span
-                        title={`${markedCount} marked-unpaid order${markedCount !== 1 ? "s" : ""} awaiting reconciliation`}
-                        className="ml-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white"
-                      >
-                        {markedCount}
-                      </span>
-                    )}
-                  </button>
-                ))}
+        <>
+          <DataTable
+            columns={paymentColumns}
+            data={filtered}
+            renderCell={renderCell}
+            keyExtractor={(order) => order.id}
+            emptyMessage="No unpaid orders found"
+            dense
+            bodyMaxHeight="calc(100vh - 320px)"
+            bodyRef={tableBodyRef}
+            header={
+              // One toolbar row: category tabs on the left, search + actions on
+              // the right. The shift is already known from the card the cashier
+              // clicked, so no title row is spent on it — the space goes to rows.
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {([
+                    { key: "NEW" as const, label: "New Orders" },
+                    { key: "MARKED" as const, label: "Marked Unpaid" },
+                  ]).map((tab) => (
+                    <button
+                      key={tab.key}
+                      onClick={() => setPayCategory(tab.key)}
+                      className={`inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold uppercase transition-colors ${
+                        payCategory === tab.key
+                          ? tab.key === "NEW"
+                            ? "bg-green-100 text-green-700"
+                            : "bg-red-100 text-red-700"
+                          : tab.key === "NEW"
+                          ? "text-green-400 hover:text-green-600"
+                          : "text-red-400 hover:text-red-600"
+                      }`}
+                    >
+                      {tab.label}
+                      {tab.key === "MARKED" && markedCount > 0 && (
+                        <span
+                          title={`${markedCount} marked-unpaid order${markedCount !== 1 ? "s" : ""} awaiting reconciliation`}
+                          className="ml-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white"
+                        >
+                          {markedCount}
+                        </span>
+                      )}
+                    </button>
+                  ))}
 
                 {newOrderCount > 0 && (
                   <Button
@@ -2331,10 +2860,22 @@ function PaymentView({ shiftType, operationDay }: { shiftType?: string; operatio
                   <Landmark />
                   Batch Payment
                 </Button>
+                {hasMore && (
+                  <Button
+                    variant="default"
+                    size="sm"
+                    onClick={loadMore}
+                    disabled={loading}
+                    className="whitespace-nowrap bg-orange-500 text-white hover:bg-orange-600 disabled:bg-orange-300"
+                  >
+                    {loading ? "Loading..." : loadedCount >= 100 ? "Load next 20 (past 100)..." : `Load next 20 of 100...`}
+                  </Button>
+                )}
               </div>
             </div>
           }
-        />
+          />
+        </>
       )}
 
       {/* Single Order Payment Dialog */}
