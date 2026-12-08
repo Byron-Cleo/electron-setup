@@ -840,12 +840,18 @@ export async function getUnpaidOrderCount(): Promise<number> {
   return res.count
 }
 
-export async function getOrders(orderNumber?: number): Promise<Order[]> {
+export async function getOrders(options?: { orderNumber?: number; limit?: number; offset?: number; shiftId?: string; createdAt?: string }): Promise<{ orders: Order[]; total: number } | Order[]> {
   if (window.electron?.order?.getAll) {
-    return window.electron.order.getAll(orderNumber)
+    return window.electron.order.getAll(options?.orderNumber)
   }
-  const query = orderNumber !== undefined ? `?orderNumber=${encodeURIComponent(orderNumber)}` : ""
-  return apiFetch(`/orders${query}`)
+  const query = new URLSearchParams()
+  if (options?.orderNumber !== undefined) query.append('orderNumber', String(options.orderNumber))
+  if (options?.limit) query.append('limit', String(options.limit))
+  if (options?.offset) query.append('offset', String(options.offset))
+  if (options?.shiftId) query.append('shiftId', options.shiftId)
+  if (options?.createdAt) query.append('createdAt', options.createdAt)
+  const queryString = query.toString() ? `?${query.toString()}` : ""
+  return apiFetch(`/orders${queryString}`)
 }
 
 /**

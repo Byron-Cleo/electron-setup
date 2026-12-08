@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 import { useNavigate } from "react-router-dom"
-import { Receipt, ShieldAlert, ClipboardCheck } from "lucide-react"
+import { Receipt, ShieldAlert, ClipboardCheck, Loader2 } from "lucide-react"
 import { Card } from "@/components/ui/card"
 import { Heading } from "@/components/ui/heading"
 import { Button } from "@/components/ui/button"
@@ -29,25 +29,41 @@ function CurrentShiftIndicator({ roles, showManageButton = true, className }: Pr
   const [unpaidCount, setUnpaidCount] = useState(0)
   const [managerName, setManagerName] = useState<string | null>(null)
   const [dialogOpen, setDialogOpen] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [showLoading, setShowLoading] = useState(false)
 
   useEffect(() => {
     let cancelled = false
+    const timer = setTimeout(() => {
+      if (!cancelled) setShowLoading(true)
+    }, 300)
     async function loadShift() {
+      setLoading(true)
       try {
         const shift = await getCurrentShift()
         if (!cancelled) setCurrentShift(shift)
       } catch { /* ignore */ }
+      finally {
+        if (!cancelled) {
+          setLoading(false)
+          setShowLoading(false)
+        }
+      }
     }
     loadShift()
-    return () => { cancelled = true }
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
   }, [])
 
   useEffect(() => {
     if (!currentShift?.isOpen) return
     let cancelled = false
-    Promise.all([getOrders(), getUsers()])
-      .then(([orders, users]) => {
+    Promise.all([getOrders({ limit: 10000 }), getUsers()])
+      .then(([result, users]) => {
         if (cancelled) return
+        const orders = 'orders' in result ? result.orders : result
         const unpaid = orders.filter(
           (o) =>
             o.shiftId === currentShift.id &&
@@ -88,6 +104,18 @@ function CurrentShiftIndicator({ roles, showManageButton = true, className }: Pr
   const userRoles = user?.roles?.length ? user.roles : user ? [user.role] : []
   if (roles && user && !userRoles.some((r) => roles.includes(r))) {
     return null
+  }
+
+  if (loading) {
+    if (!showLoading) return null
+    return (
+      <Card className={`p-4 border-2 border-blue-200 bg-blue-50/30 mb-4 ${className ?? ""}`}>
+        <div className="flex items-center justify-center gap-2 py-1">
+          <Loader2 className="h-4 w-4 animate-spin text-admin-muted" />
+          <p className="text-sm text-admin-muted">Checking current shift…</p>
+        </div>
+      </Card>
+    )
   }
 
   if (!currentShift || !currentShift.isOpen) {
