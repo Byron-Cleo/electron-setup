@@ -1,7 +1,9 @@
 {
   "name": "pos-billing-system",
   "private": true,
-  "version": "0.0.3",
+  "version": "0.0.4",
+  "description": "Eraeva POS billing system for restaurant management",
+  "author": "Eraeva",
   "type": "module",
   "main": "dist-electron/main.js",
   "scripts": {
@@ -39,7 +41,7 @@
     "preview": "vite preview",
     "transpile:electron": "tsc --project desktop/electron/tsconfig.json",
     "build:mac": "npm run clean:electron && tsc -b && vite build && electron-builder --mac --config electron-builder.json",
-    "build:win": "npm run clean:electron && tsc -b && vite build && electron-builder --win --config electron-builder.json",
+    "build:win": "node scripts/build-win.mjs",
     "build:linux": "npm run clean:electron && tsc -b && vite build && electron-builder --linux --config electron-builder.json",
     "build:all": "npm run clean:electron && tsc -b && vite build && electron-builder --mac --win --linux --config electron-builder.json",
     "build:network": "node scripts/build-network.mjs",
