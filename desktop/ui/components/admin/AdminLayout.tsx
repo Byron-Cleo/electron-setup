@@ -34,6 +34,7 @@ const allNavItems: {
   // cashier+waiter) jumps straight to the waiter POS to place orders. Admin
   // and manager can use it too, so they can test the full order→print flow.
   { label: "Waiter POS", path: "/waiter", icon: ClipboardList, roles: ["waiter", "admin", "manager"] },
+  { label: "Waiter Orders", path: "/admin/waiter-orders", icon: ClipboardList, roles: ["waiter", "admin", "manager"] },
   { label: "Reports", path: "/admin/reports", icon: FileBarChart, roles: ["admin", "manager"] },
   { label: "Reports-II", path: "/admin/reports-ii", icon: FileBarChart2, roles: ["admin", "manager"] },
   { label: "Users", path: "/admin/users", icon: Users, roles: ["admin", "manager"] },

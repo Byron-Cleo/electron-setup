@@ -2,17 +2,74 @@
 
 ## Platform
 
-Not Specified
+frontend + backend
 
 ## Status
 
-Complete
+In Progress
 
 ## Goals
 
+- Add "Waiter Orders" link in Admin sidebar (below "Waiter POS") for users with waiter role
+- Navigate to `/waiter/orders` page showing waiter's orders and voided orders with date-based filtering
+- Backend: 3 new endpoints in `orders.ts` — `/my-dates`, `/my-voided-dates`, `/my-detail`
+- Frontend: Entry view with two cards ("Your Orders" + "Your Voided Orders") with date range pickers
+- Detail view for selected date with summary cards (Total Sales, Remaining Unpaid, Position Rank)
+- Orders table with columns: Order #, Time, Meal Type, Cashier/Status, Amount, Shift, Actions
+- Voided detail view with columns: Order #, Time, Meal Type, Shift, Void Reason, Details
+- Order detail dialog showing items, accompaniments, totals, payment info
+- Empty state: "You do not have any orders placed today"
+- Default date range: Last 7 days (like Cashier dashboard)
+- Position rank among all waiters for selected date
 
 ## Notes
 
+### Key Decisions
+- Date range default: Last 7 days (like Cashier dashboard)
+- Position scope: Rank among all waiters for the selected date
+- Void detail pattern: Same as "Your Orders" — date picker → date list → click date → voided list
+- Shift type in date cards: One card per date (aggregated across shifts). Shift shown as column in detail table.
+- Authentication: Endpoints use `userId` query param (not req.user.id) — matches existing pattern where frontend passes authenticated user's ID
+- Empty state text: "You do not have any orders placed today"
+
+### Backend API (orders.ts)
+1. GET `/api/orders/my-dates?userId=UUID&from=YYYY-MM-DD&to=YYYY-MM-DD` — per-date summary (aggregated across shifts)
+2. GET `/api/orders/my-voided-dates?userId=UUID&from=YYYY-MM-DD&to=YYYY-MM-DD` — per-date voided summary
+3. GET `/api/orders/my-detail?userId=UUID&operationDay=YYYY-MM-DD` — detailed orders for specific date
+
+### Frontend Components (desktop/ui/components/waiterPos/)
+- DateRangePicker.tsx — reusable date range selector (last 7 days default)
+- DateCard.tsx — date row card for entry tables
+- WaiterOrdersEntry.tsx — entry view with two cards
+- WaiterOrdersDetail.tsx — orders detail for selected date
+- WaiterVoidedDetail.tsx — voided orders detail for selected date
+- WaiterOrderDetailDialog.tsx — order items modal
+- WaiterOrdersEmpty.tsx — shared empty state
+
+### Frontend Page
+- desktop/ui/pages/waiterPos/WaiterOrders.tsx — main page with view state (entry/orders-detail/voided-detail)
+
+### Navigation & Routing
+- AdminLayout.tsx: Add nav item "Waiter Orders" with roles ["waiter", "admin", "manager"]
+- App.tsx: Add route `/waiter/orders` under WaiterLayout
+
+### Types (desktop/ui/types/electron.d.ts)
+- MyDateSummary, MyVoidedDateSummary, MyOrderDetail interfaces
+
+### API Layer (desktop/ui/lib/api.ts)
+- getMyOrderDates, getMyVoidedDates, getMyOrderDetail functions
+
+### Implementation Order
+1. Backend: Add 3 endpoints to orders.ts
+2. Types/API: Types in electron.d.ts, functions in api.ts
+3. Navigation: Add nav item in AdminLayout.tsx
+4. Routing: Add route in App.tsx
+5. Components: Create 7 components in components/waiterPos/
+6. Page: Create WaiterOrders.tsx in pages/waiterPos/
+7. Verify: npm run lint, npm run build, manual test
+
+### Branch
+feature/waiter/orders
 
 ## History
 

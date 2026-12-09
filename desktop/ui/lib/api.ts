@@ -874,6 +874,36 @@ export async function getPendingVoids(userId: string): Promise<Order[]> {
   return apiFetch(`/orders/pending-voids?userId=${encodeURIComponent(userId)}`)
 }
 
+// ─── Waiter Orders ─────────────────────────────────────────────────────────────
+
+export async function getMyOrderDates(userId: string, from?: string, to?: string): Promise<MyDateSummary[]> {
+  const params = new URLSearchParams({ userId })
+  if (from) params.set("from", from)
+  if (to) params.set("to", to)
+  if (window.electron?.order?.getMyDates) {
+    return window.electron.order.getMyDates(userId, from, to)
+  }
+  return apiFetch(`/orders/my-dates?${params.toString()}`)
+}
+
+export async function getMyVoidedDates(userId: string, from?: string, to?: string): Promise<MyVoidedDateSummary[]> {
+  const params = new URLSearchParams({ userId })
+  if (from) params.set("from", from)
+  if (to) params.set("to", to)
+  if (window.electron?.order?.getMyVoidedDates) {
+    return window.electron.order.getMyVoidedDates(userId, from, to)
+  }
+  return apiFetch(`/orders/my-voided-dates?${params.toString()}`)
+}
+
+export async function getMyOrderDetail(userId: string, operationDay: string): Promise<MyOrderDetail> {
+  const params = new URLSearchParams({ userId, operationDay })
+  if (window.electron?.order?.getMyDetail) {
+    return window.electron.order.getMyDetail(userId, operationDay)
+  }
+  return apiFetch(`/orders/my-detail?${params.toString()}`)
+}
+
 export async function getDashboardSummary(): Promise<DashboardSummary> {
   if (window.electron?.dashboard?.getSummary) {
     return window.electron.dashboard.getSummary()

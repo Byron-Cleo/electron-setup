@@ -5,6 +5,10 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
 }
 
+export function money(amount: number): string {
+  return `KSH ${amount.toLocaleString("en-KE")}`
+}
+
 const SHORT_DAYS = ["Sun.", "Mon.", "Tue.", "Wed.", "Thur.", "Fri.", "Sat."] as const
 
 const MONTHS = [

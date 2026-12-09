@@ -224,6 +224,261 @@ router.get("/", async (req, res) => {
   }
 });
 
+// GET /api/orders/my-dates?userId=UUID&from=YYYY-MM-DD&to=YYYY-MM-DD
+// Per-operation-date summary for a specific waiter (aggregated across shifts)
+router.get("/my-dates", async (req, res) => {
+  const { userId, from, to } = req.query;
+  if (!userId || typeof userId !== "string") {
+    return res.status(400).json({ error: "userId is required" });
+  }
+
+  const where: Prisma.OrderWhereInput = {
+    userId,
+    isVoid: false,
+  };
+
+  if (from) {
+    const day = String(from).trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) {
+      return res.status(400).json({ error: "from must be YYYY-MM-DD" });
+    }
+    const opDay = new Date(`${day}T00:00:00.000Z`);
+    const shifts = await prisma.shift.findMany({
+      where: { operationDay: opDay },
+      select: { id: true },
+    });
+    const shiftIds = shifts.map((s) => s.id);
+    where.shiftId = { in: shiftIds.length > 0 ? shiftIds : ["00000000-0000-0000-0000-000000000000"] };
+  }
+
+  if (to) {
+    const day = String(to).trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) {
+      return res.status(400).json({ error: "to must be YYYY-MM-DD" });
+    }
+    const opDay = new Date(`${day}T00:00:00.000Z`);
+    const endDay = new Date(opDay);
+    endDay.setDate(endDay.getDate() + 1);
+    const shifts = await prisma.shift.findMany({
+      where: { operationDay: { gte: opDay, lt: endDay } },
+      select: { id: true },
+    });
+    const shiftIds = shifts.map((s) => s.id);
+    if (where.shiftId && typeof where.shiftId === "object" && "in" in where.shiftId) {
+      where.shiftId = { in: [...(where.shiftId.in as string[]), ...shiftIds] };
+    } else {
+      where.shiftId = { in: shiftIds.length > 0 ? shiftIds : ["00000000-0000-0000-0000-000000000000"] };
+    }
+  }
+
+  try {
+    const orders = await prisma.order.findMany({
+      where,
+      include: {
+        shift: { select: { id: true, type: true, operationDay: true } },
+      },
+      orderBy: { createdAt: "desc" },
+    });
+
+    const byDate = new Map<string, { totalOrders: number; unpaidOrders: number; systemMarkedOrders: number; totalAmount: number; shiftTypes: Set<string> }>();
+    for (const order of orders) {
+      const date = order.shift?.operationDay?.toISOString().split("T")[0] ?? "unknown";
+      const shiftType = order.shift?.type ?? "unknown";
+      const entry = byDate.get(date) ?? { totalOrders: 0, unpaidOrders: 0, systemMarkedOrders: 0, totalAmount: 0, shiftTypes: new Set() };
+      entry.totalOrders += 1;
+      entry.totalAmount += Number(order.totalPrice);
+      if (!order.isPaid && !order.unpaidAcknowledged) entry.unpaidOrders += 1;
+      if (order.unpaidAcknowledged && !order.customerId) entry.systemMarkedOrders += 1;
+      entry.shiftTypes.add(shiftType);
+      byDate.set(date, entry);
+    }
+
+    const result = Array.from(byDate.entries())
+      .map(([date, data]) => ({
+        date,
+        shiftType: Array.from(data.shiftTypes).join("/"),
+        totalOrders: data.totalOrders,
+        unpaidOrders: data.unpaidOrders,
+        systemMarkedOrders: data.systemMarkedOrders,
+        totalAmount: Math.round(data.totalAmount * 100) / 100,
+      }))
+      .sort((a, b) => b.date.localeCompare(a.date));
+
+    res.json(result);
+  } catch (e) {
+    console.error("Error listing my dates:", e);
+    res.status(500).json({ error: "Failed to list my dates" });
+  }
+});
+
+// GET /api/orders/my-voided-dates?userId=UUID&from=YYYY-MM-DD&to=YYYY-MM-DD
+// Per-operation-date voided summary for a specific waiter
+router.get("/my-voided-dates", async (req, res) => {
+  const { userId, from, to } = req.query;
+  if (!userId || typeof userId !== "string") {
+    return res.status(400).json({ error: "userId is required" });
+  }
+
+  const where: Prisma.OrderWhereInput = {
+    userId,
+    isVoid: true,
+  };
+
+  if (from) {
+    const day = String(from).trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) {
+      return res.status(400).json({ error: "from must be YYYY-MM-DD" });
+    }
+    const opDay = new Date(`${day}T00:00:00.000Z`);
+    const shifts = await prisma.shift.findMany({
+      where: { operationDay: opDay },
+      select: { id: true },
+    });
+    const shiftIds = shifts.map((s) => s.id);
+    where.shiftId = { in: shiftIds.length > 0 ? shiftIds : ["00000000-0000-0000-0000-000000000000"] };
+  }
+
+  if (to) {
+    const day = String(to).trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) {
+      return res.status(400).json({ error: "to must be YYYY-MM-DD" });
+    }
+    const opDay = new Date(`${day}T00:00:00.000Z`);
+    const endDay = new Date(opDay);
+    endDay.setDate(endDay.getDate() + 1);
+    const shifts = await prisma.shift.findMany({
+      where: { operationDay: { gte: opDay, lt: endDay } },
+      select: { id: true },
+    });
+    const shiftIds = shifts.map((s) => s.id);
+    if (where.shiftId && typeof where.shiftId === "object" && "in" in where.shiftId) {
+      where.shiftId = { in: [...(where.shiftId.in as string[]), ...shiftIds] };
+    } else {
+      where.shiftId = { in: shiftIds.length > 0 ? shiftIds : ["00000000-0000-0000-0000-000000000000"] };
+    }
+  }
+
+  try {
+    const orders = await prisma.order.findMany({
+      where,
+      include: {
+        shift: { select: { id: true, type: true, operationDay: true } },
+      },
+      orderBy: { createdAt: "desc" },
+    });
+
+    const byDate = new Map<string, { voidedOrders: number; totalAmount: number; shiftTypes: Set<string> }>();
+    for (const order of orders) {
+      const date = order.shift?.operationDay?.toISOString().split("T")[0] ?? "unknown";
+      const shiftType = order.shift?.type ?? "unknown";
+      const entry = byDate.get(date) ?? { voidedOrders: 0, totalAmount: 0, shiftTypes: new Set() };
+      entry.voidedOrders += 1;
+      entry.totalAmount += Number(order.totalPrice);
+      entry.shiftTypes.add(shiftType);
+      byDate.set(date, entry);
+    }
+
+    const result = Array.from(byDate.entries())
+      .map(([date, data]) => ({
+        date,
+        shiftType: Array.from(data.shiftTypes).join("/"),
+        voidedOrders: data.voidedOrders,
+        totalAmount: Math.round(data.totalAmount * 100) / 100,
+      }))
+      .sort((a, b) => b.date.localeCompare(a.date));
+
+    res.json(result);
+  } catch (e) {
+    console.error("Error listing my voided dates:", e);
+    res.status(500).json({ error: "Failed to list my voided dates" });
+  }
+});
+
+// GET /api/orders/my-detail?userId=UUID&operationDay=YYYY-MM-DD
+// Detailed orders for a specific date (all shifts)
+router.get("/my-detail", async (req, res) => {
+  const { userId, operationDay } = req.query;
+  if (!userId || typeof userId !== "string") {
+    return res.status(400).json({ error: "userId is required" });
+  }
+  if (!operationDay || typeof operationDay !== "string") {
+    return res.status(400).json({ error: "operationDay is required" });
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(operationDay)) {
+    return res.status(400).json({ error: "operationDay must be YYYY-MM-DD" });
+  }
+
+  try {
+    const opDay = new Date(`${operationDay}T00:00:00.000Z`);
+    const endDay = new Date(opDay);
+    endDay.setDate(endDay.getDate() + 1);
+
+    const shifts = await prisma.shift.findMany({
+      where: { operationDay: { gte: opDay, lt: endDay } },
+      select: { id: true, type: true },
+    });
+    const shiftIds = shifts.map((s) => s.id);
+
+    if (shiftIds.length === 0) {
+      return res.json({ orders: [], voidedOrders: [], summary: { totalAmount: 0, unpaidAmount: 0, position: 0 } });
+    }
+
+    const where: Prisma.OrderWhereInput = {
+      userId,
+      shiftId: { in: shiftIds },
+    };
+
+    const [orders, voidedOrders] = await Promise.all([
+      prisma.order.findMany({
+        where: { ...where, isVoid: false },
+        include: {
+          OrderItem: { include: { Starch: true, Vegetable: true, Portion: true } },
+          Customer: { select: { id: true, name: true, phone: true } },
+          shift: { select: { id: true, type: true } },
+        },
+        orderBy: { createdAt: "desc" },
+      }),
+      prisma.order.findMany({
+        where: { ...where, isVoid: true },
+        include: {
+          shift: { select: { id: true, type: true } },
+        },
+        orderBy: { createdAt: "desc" },
+      }),
+    ]);
+
+    const totalAmount = orders.reduce((sum, o) => sum + Number(o.totalPrice), 0);
+    const unpaidAmount = orders.filter((o) => !o.isPaid).reduce((sum, o) => sum + Number(o.totalPrice), 0);
+
+    // Position: rank among all waiters for this date by totalAmount
+    const allWaiterTotals = await prisma.order.groupBy({
+      by: ["userId"],
+      where: {
+        shiftId: { in: shiftIds },
+        isVoid: false,
+      },
+      _sum: { totalPrice: true },
+    });
+    const sorted = allWaiterTotals
+      .map((w) => ({ userId: w.userId, total: Number(w._sum.totalPrice ?? 0) }))
+      .sort((a, b) => b.total - a.total);
+    const position = sorted.findIndex((w) => w.userId === userId) + 1;
+
+    res.json({
+      orders,
+      voidedOrders,
+      summary: {
+        totalAmount: Math.round(totalAmount * 100) / 100,
+        unpaidAmount: Math.round(unpaidAmount * 100) / 100,
+        position: position > 0 ? position : 0,
+      },
+    });
+  } catch (e) {
+    console.error("Error getting my detail:", e);
+    res.status(500).json({ error: "Failed to get my detail" });
+  }
+});
+
 router.post("/", async (req, res) => {
   const { userId, items, mealType, voidedOrderId } = req.body;
 

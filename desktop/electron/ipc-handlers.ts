@@ -289,6 +289,22 @@ export function registerOrderListHandlers() {
   ipcMain.handle("order:unmark-unpaid", async (_event, orderId: string) =>
     apiFetch(`/orders/${orderId}/unpaid-ack-undo`, { method: "POST" })
   );
+  ipcMain.handle("order:get-my-dates", async (_event, userId: string, from?: string, to?: string) => {
+    const params = new URLSearchParams({ userId });
+    if (from) params.set("from", from);
+    if (to) params.set("to", to);
+    return apiFetch(`/orders/my-dates?${params.toString()}`);
+  });
+  ipcMain.handle("order:get-my-voided-dates", async (_event, userId: string, from?: string, to?: string) => {
+    const params = new URLSearchParams({ userId });
+    if (from) params.set("from", from);
+    if (to) params.set("to", to);
+    return apiFetch(`/orders/my-voided-dates?${params.toString()}`);
+  });
+  ipcMain.handle("order:get-my-detail", async (_event, userId: string, operationDay: string) => {
+    const params = new URLSearchParams({ userId, operationDay });
+    return apiFetch(`/orders/my-detail?${params.toString()}`);
+  });
 }
 
 export function registerShiftHandlers() {

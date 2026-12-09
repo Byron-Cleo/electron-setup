@@ -191,6 +191,7 @@ interface Order {
   /** Cash portion when paymentMethod = "mpesa-cash-partial"; null otherwise. */
   cashAmount: number | null;
   shiftId: string | null;
+  shift?: { id: string; type: string } | null;
   unpaidAcknowledged: boolean;
   unpaidAcknowledgedAt: string | null;
   unpaidAcknowledgedById: string | null;
@@ -235,6 +236,32 @@ interface CreateOrderData {
   items: CreateOrderItemData[];
   mealType: string;
   voidedOrderId?: string;
+}
+
+interface MyDateSummary {
+  date: string;
+  shiftType: string;
+  totalOrders: number;
+  unpaidOrders: number;
+  systemMarkedOrders: number;
+  totalAmount: number;
+}
+
+interface MyVoidedDateSummary {
+  date: string;
+  shiftType: string;
+  voidedOrders: number;
+  totalAmount: number;
+}
+
+interface MyOrderDetail {
+  orders: Order[];
+  voidedOrders: Order[];
+  summary: {
+    totalAmount: number;
+    unpaidAmount: number;
+    position: number;
+  };
 }
 
 interface ReceiptAccompaniment {
@@ -1603,6 +1630,9 @@ interface ElectronAPI {
     getCount: () => Promise<{ count: number }>;
     getUnpaidCount: () => Promise<{ count: number }>;
     getPendingVoids: (userId: string) => Promise<Order[]>;
+    getMyDates: (userId: string, from?: string, to?: string) => Promise<MyDateSummary[]>;
+    getMyVoidedDates: (userId: string, from?: string, to?: string) => Promise<MyVoidedDateSummary[]>;
+    getMyDetail: (userId: string, operationDay: string) => Promise<MyOrderDetail>;
     void: (orderId: string, data: { voidedById: string; reason?: string; allowPastShift?: boolean }) => Promise<Order>;
     updatePayment: (orderId: string, data: { paymentMethod: "cash" | "mpesa" | "mpesa-cash-partial"; paymentType?: "SINGLE" | "BATCH"; batchId?: string; mpesaAmount?: number; cashAmount?: number }) => Promise<Order>;
     markUnpaid: (orderId: string, data: { acknowledgedById: string; customerId?: string }) => Promise<Order>;

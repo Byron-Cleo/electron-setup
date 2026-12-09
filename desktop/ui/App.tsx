@@ -7,6 +7,7 @@ import Dashboard from "./pages/Dashboard"
 import WaiterPOS from "./pages/waiterPos/WaiterPOS"
 import WaiterLayout from "./pages/waiterPos/WaiterLayout"
 import WaiterMenu from "./pages/waiterPos/WaiterMenu"
+import WaiterOrders from "./pages/waiterPos/WaiterOrders"
 import AdminLayout from "./components/admin/AdminLayout"
 import AdminUsers from "./pages/admin/Users"
 import AdminMenu from "./pages/admin/Menu"
@@ -205,6 +206,16 @@ function App() {
         >
           <Route index element={<WaiterPOS />} />
           <Route path="menu/:mealPeriod" element={<WaiterMenu />} />
+        </Route>
+        <Route
+          path="/admin/waiter-orders"
+          element={
+            <ProtectedRoute role={["waiter", "admin", "manager"]}>
+              <AdminLayout />
+            </ProtectedRoute>
+          }
+        >
+          <Route index element={<WaiterOrders />} />
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
