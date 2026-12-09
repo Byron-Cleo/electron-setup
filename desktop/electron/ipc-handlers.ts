@@ -256,9 +256,21 @@ export function registerStockLowHandlers() {
 }
 
 export function registerOrderListHandlers() {
-  ipcMain.handle("order:get-all", async (_event, orderNumber?: number) => {
-    const query = orderNumber !== undefined ? `?orderNumber=${encodeURIComponent(orderNumber)}` : "";
-    return apiFetch(`/orders${query}`);
+  ipcMain.handle("order:get-all", async (_event, params?: {
+    orderNumber?: number;
+    search?: string;
+    operationDay?: string;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.orderNumber !== undefined) query.set("orderNumber", String(params.orderNumber));
+    if (params?.search) query.set("search", params.search);
+    if (params?.operationDay) query.set("operationDay", params.operationDay);
+    if (params?.limit !== undefined) query.set("limit", String(params.limit));
+    if (params?.offset !== undefined) query.set("offset", String(params.offset));
+    const queryString = query.toString() ? `?${query.toString()}` : "";
+    return apiFetch(`/orders${queryString}`);
   });
   ipcMain.handle("order:get-count", async () => apiFetch("/orders/count"));
   ipcMain.handle("order:get-unpaid-count", async () => apiFetch("/orders/unpaid-count"));
@@ -312,12 +324,16 @@ export function registerReportHandlers() {
     from?: string;
     to?: string;
     date?: string;
+    customerId?: string;
+    waiterId?: string;
   }) => {
     const query = new URLSearchParams();
     if (params?.type) query.set("type", params.type);
     if (params?.from) query.set("from", params.from);
     if (params?.to) query.set("to", params.to);
     if (params?.date) query.set("date", params.date);
+    if (params?.customerId) query.set("customerId", params.customerId);
+    if (params?.waiterId) query.set("waiterId", params.waiterId);
     return apiFetch(`/reports/outstanding?${query.toString()}`);
   });
 }

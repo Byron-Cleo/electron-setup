@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
-import { Eye, Ban, Receipt, XCircle, Wallet, ArrowRight, ArrowLeft, ArrowUp, Banknote, Landmark, Lock, Smartphone, Printer, Loader2 } from "lucide-react"
+import { Eye, Ban, Receipt, XCircle, Wallet, ArrowRight, ArrowLeft, ArrowUp, Banknote, Landmark, Lock, Smartphone, Printer, Loader2, AlertTriangle } from "lucide-react"
 import { Heading } from "@/components/ui/heading"
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
@@ -19,7 +19,10 @@ import { cn, formatElapsed, elapsedSeverity, ELAPSED_SEVERITY_CLASS, unpaidMarke
 import { PARTIAL_METHOD, isPartialMethod, formatPaymentMethod, validateSplit, allocateBatchSplit, type PaymentMethodValue } from "@/lib/payment"
 import { useAuthStore } from "@/stores/auth"
 import { useUserRoles } from "@/hooks/useUserRoles"
+import { useUserNames } from "@/hooks/useUserNames"
 import { useLiveRefresh } from "@/hooks/useLiveRefresh"
+import { useOrderNumberSearch, mergeOrderMatches } from "@/hooks/useOrderNumberSearch"
+import { useOrderDateFilter, mergeOrderLists } from "@/hooks/useOrderDateFilter"
 import BackButton from "@/components/shared/BackButton"
 import CurrentShiftIndicator from "@/components/shared/CurrentShiftIndicator"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
@@ -27,6 +30,8 @@ import { Label } from "@/components/ui/label"
 import { Checkbox } from "@/components/ui/checkbox"
 import { DatePicker } from "@/components/ui/date-picker"
 import CustomerPickerDialog from "@/components/admin/CustomerPickerDialog"
+import { CustomerDebts } from "@/components/cashier/CustomerDebts"
+import { VoidOrderDialog } from "@/components/cashier/VoidOrderDialog"
 
 function LoadingSpinner({
   size = "md",
@@ -118,19 +123,29 @@ function StatusBadge({ isPaid }: { isPaid: boolean }) {
  * Names the person or process that acknowledged an order as unpaid:
  * a cashier during service, a manager during the manual close, or the
  * scheduler when a shift auto-closed with no human actor. Renders nothing
- * for an order that has not been marked. Red styling is carried over
- * unchanged from the badge this replaces.
+ * for an order that has not been marked.
+ *
+ * A customer-assigned debt carries the name of the cashier who attached the
+ * customer, because that cashier owns the balance — the scheduler may have
+ * marked the order unpaid at shift close, but the debt is theirs.
+ *
+ * Real cashier/manager names render blue; "System Marked" stays red.
  */
-function MarkedByBadge({ order, roles }: { order: Order; roles: Map<string, string> }) {
+function MarkedByBadge({ order, roles, names }: { order: Order; roles: Map<string, string>; names: Map<string, string> }) {
   const label = unpaidMarkedByLabel(
     order.unpaidAcknowledged,
     order.unpaidAcknowledgedById,
     order.unpaidAcknowledgedById ? roles.get(order.unpaidAcknowledgedById) : undefined,
   )
   if (!label) return null
+  const ownerName = order.customerAssignedById ? names.get(order.customerAssignedById) : undefined
+  const text = ownerName ?? label
+  const isSystem = text === "System Marked"
   return (
-    <span className="inline-flex items-center rounded-full bg-red-100 px-2 py-0.5 text-xs font-semibold text-red-700">
-      {label}
+    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-semibold ${
+      isSystem ? "bg-red-100 text-red-700" : "bg-blue-100 text-blue-700"
+    }`}>
+      {text}
     </span>
   )
 }
@@ -236,7 +251,7 @@ function PartialSplitFields({
   )
 }
 
-type CashierView = "dashboard" | "orders-entry" | "orders" | "payment-entry" | "payment" | "void-entry" | "void"
+type CashierView = "dashboard" | "orders-entry" | "orders" | "payment-entry" | "payment" | "void-entry" | "void" | "customer-debts"
 
 type OrderTab = "ALL" | "MPESA" | "CASH" | "PARTIAL" | "VOID" | "UNPAID" | "MARKED_UNPAID" | "BATCH"
 
@@ -439,6 +454,13 @@ function Cashier() {
     isLoading: preloadLoading,
   }), [preloadOrders, preloadShiftTypeById, preloadShiftOpDayById, currentstring, preloadLoading])
 
+  const backToDashboard = useCallback(() => {
+    setView("dashboard")
+    setSelectedstring(undefined)
+    setSelectedPaymentstring(undefined)
+    setSelectedVoidstring(undefined)
+  }, [])
+
   return (
     <CashierPreloadContext.Provider value={preloadData}>
       <div className="space-y-2">
@@ -447,41 +469,39 @@ function Cashier() {
         </Heading>
 
         <div className="flex items-center justify-between gap-4">
-          {view !== "dashboard" && (
+          {(view === "orders" || view === "payment" || view === "void") && (
             <BackButton onClick={() => {
               if (view === "orders") {
                 setView("orders-entry")
               } else if (view === "payment") {
                 setView("payment-entry")
-              } else if (view === "void") {
-                setView("void-entry")
               } else {
-                setView("dashboard")
-                setSelectedstring(undefined)
-                setSelectedPaymentstring(undefined)
-                setSelectedVoidstring(undefined)
+                setView("void-entry")
               }
             }} />
           )}
-          <div className="flex-1">
-            <CurrentShiftIndicator roles={["cashier", "admin", "manager"]} />
-          </div>
+          {view !== "customer-debts" && (
+            <div className="flex-1">
+              <CurrentShiftIndicator roles={["cashier", "admin", "manager"]} />
+            </div>
+          )}
         </div>
 
         {view === "dashboard" && <DashboardView onNavigate={(v, s) => { setView(v); if (v === "orders-entry") setSelectedstring(s); if (v === "payment-entry") setSelectedPaymentstring(s); if (v === "void-entry") setSelectedVoidstring(s); }} />}
-        {view === "orders-entry" && <OrdersEntryView isCashier={isCashier} currentstring={currentstring} onSelectShift={(s, op) => { setSelectedstring(s); setSelectedOperationDay(op); setView("orders") }} />}
+        {view === "orders-entry" && <OrdersEntryView isCashier={isCashier} currentstring={currentstring} onBack={backToDashboard} onSelectShift={(s, op) => { setSelectedstring(s); setSelectedOperationDay(op); setView("orders") }} />}
         {view === "orders" && <OrdersView shiftType={selectedstring} operationDay={selectedOperationDay} />}
-        {view === "payment-entry" && <PaymentEntryView isCashier={isCashier} currentstring={currentstring} onSelectShift={(s, op) => { setSelectedPaymentstring(s); setSelectedOperationDay(op); setView("payment") }} />}
+        {view === "payment-entry" && <PaymentEntryView isCashier={isCashier} currentstring={currentstring} onBack={backToDashboard} onSelectShift={(s, op) => { setSelectedPaymentstring(s); setSelectedOperationDay(op); setView("payment") }} />}
         {view === "payment" && <PaymentView shiftType={selectedPaymentstring} operationDay={selectedOperationDay} />}
-        {view === "void-entry" && <VoidEntryView isCashier={isCashier} currentstring={currentstring} onSelectShift={(s, op) => { setSelectedVoidstring(s); setSelectedOperationDay(op); setView("void") }} />}
+        {view === "void-entry" && <VoidEntryView isCashier={isCashier} currentstring={currentstring} onBack={backToDashboard} onSelectShift={(s, op) => { setSelectedVoidstring(s); setSelectedOperationDay(op); setView("void") }} />}
         {view === "void" && <VoidView shiftType={selectedVoidstring} operationDay={selectedOperationDay} />}
+        {view === "customer-debts" && <CustomerDebts onBack={() => setView("dashboard")} />}
       </div>
     </CashierPreloadContext.Provider>
   )
 }
 
 function DashboardView({ onNavigate }: { onNavigate: (v: CashierView, shiftType?: string) => void }) {
-  const [counts, setCounts] = useState({ total: 0, unpaid: 0, voided: 0, dayShift: 0, nightShift: 0 })
+  const [counts, setCounts] = useState({ total: 0, unpaid: 0, voided: 0, dayShift: 0, nightShift: 0, debt: 0 })
   const [loading, setLoading] = useState(true)
   const user = useAuthStore((s) => s.user)
   const isCashier = isPlainCashier(user)
@@ -497,12 +517,14 @@ function DashboardView({ onNavigate }: { onNavigate: (v: CashierView, shiftType?
       const dayShiftOrders = orders.filter((o) => o.shiftId && shiftTypeById.get(o.shiftId) === "DAY")
       const nightShiftOrders = orders.filter((o) => o.shiftId && shiftTypeById.get(o.shiftId) === "NIGHT")
 
+      const debt = shifts.reduce((sum, s) => sum + Number(s.outstanding ?? 0), 0)
       setCounts({
         total: orders.length,
         unpaid: orders.filter((o) => !o.isPaid && !o.isVoid).length,
         voided: orders.filter((o) => o.isVoid).length,
         dayShift: dayShiftOrders.length,
         nightShift: nightShiftOrders.length,
+        debt,
       })
     } catch { /* ignore */ }
   }, [])
@@ -516,8 +538,8 @@ function DashboardView({ onNavigate }: { onNavigate: (v: CashierView, shiftType?
         let shiftTypeById: Map<string, string>
         if (preloadShiftTypeById.size > 0) {
           shiftTypeById = preloadShiftTypeById
-          // Only fetch orders, not shifts
-          const result = await getOrders({ limit: 10000 })
+          // Orders for counts + full shift list for the all-time outstanding debt
+          const [result, shifts] = await Promise.all([getOrders({ limit: 10000 }), listShifts()])
           const orders = 'orders' in result ? result.orders : result
 
           if (cancelled) return
@@ -525,12 +547,14 @@ function DashboardView({ onNavigate }: { onNavigate: (v: CashierView, shiftType?
           const dayShiftOrders = orders.filter((o) => o.shiftId && shiftTypeById.get(o.shiftId) === "DAY")
           const nightShiftOrders = orders.filter((o) => o.shiftId && shiftTypeById.get(o.shiftId) === "NIGHT")
 
+          const debt = shifts.reduce((sum, s) => sum + Number(s.outstanding ?? 0), 0)
           setCounts({
             total: orders.length,
             unpaid: orders.filter((o) => !o.isPaid && !o.isVoid).length,
             voided: orders.filter((o) => o.isVoid).length,
             dayShift: dayShiftOrders.length,
             nightShift: nightShiftOrders.length,
+            debt,
           })
         } else {
           // Fallback: fetch both orders and shifts
@@ -543,12 +567,14 @@ function DashboardView({ onNavigate }: { onNavigate: (v: CashierView, shiftType?
           const dayShiftOrders = orders.filter((o) => o.shiftId && shiftTypeById.get(o.shiftId) === "DAY")
           const nightShiftOrders = orders.filter((o) => o.shiftId && shiftTypeById.get(o.shiftId) === "NIGHT")
 
+          const debt = shifts.reduce((sum, s) => sum + Number(s.outstanding ?? 0), 0)
           setCounts({
             total: orders.length,
             unpaid: orders.filter((o) => !o.isPaid && !o.isVoid).length,
             voided: orders.filter((o) => o.isVoid).length,
             dayShift: dayShiftOrders.length,
             nightShift: nightShiftOrders.length,
+            debt,
           })
         }
       } catch { /* ignore */ } finally {
@@ -566,55 +592,30 @@ function DashboardView({ onNavigate }: { onNavigate: (v: CashierView, shiftType?
 
   if (loading) {
     return (
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        <StatCardSkeleton label="Orders" />
-        <StatCardSkeleton label="Payments" />
-        <StatCardSkeleton label="Voids" />
+      <div className="mx-auto grid w-full max-w-5xl grid-cols-1 justify-items-center gap-x-5 gap-y-5 md:grid-cols-2">
+        <div className="w-full md:w-[80%]"><StatCardSkeleton label="Payment" /></div>
+        <div className="w-full md:w-[80%]"><StatCardSkeleton label="Customer Debts" /></div>
+        <div className="w-full md:w-[80%]"><StatCardSkeleton label="Orders" /></div>
+        <div className="w-full md:w-[80%]"><StatCardSkeleton label="Voids" /></div>
       </div>
     )
   }
 
   return (
-    <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+    <div className="mx-auto grid w-full max-w-5xl grid-cols-1 justify-items-center gap-x-5 gap-y-5 md:grid-cols-2">
         <Card
-          className="p-6 cursor-pointer hover:border-admin-accent transition-colors"
-          onClick={() => onNavigate("orders-entry")}
-        >
-          <div className="flex items-center gap-4">
-            <div className="h-12 w-12 rounded-lg bg-green-500/10 flex items-center justify-center">
-              <Receipt size={24} className="text-green-600" />
-            </div>
-            <div>
-              <Heading as="h3" className="text-lg text-admin-header-text">Orders</Heading>
-              <div className="flex items-center gap-2 mt-1">
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-green-100 text-green-700">
-                  <span className="h-1.5 w-1.5 rounded-full bg-green-500" />
-                  {counts.total} total
-                </span>
-                {counts.unpaid > 0 && (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-orange-100 text-orange-700">
-                    {counts.unpaid} unpaid
-                  </span>
-                )}
-              </div>
-              <p className="text-xs text-admin-muted mt-1">View all orders with filters and search.</p>
-            </div>
-          </div>
-        </Card>
-
-        <Card
-          className="p-6 cursor-pointer hover:border-admin-accent transition-colors"
+          className="h-full min-h-[168px] w-full cursor-pointer p-6 transition-colors hover:border-admin-accent md:w-[80%]"
           onClick={() => onNavigate("payment-entry")}
         >
           <div className="flex items-center gap-4">
-            <div className="h-12 w-12 rounded-lg bg-blue-500/10 flex items-center justify-center">
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-blue-500/10">
               <Wallet size={24} className="text-blue-600" />
             </div>
-            <div>
+            <div className="min-w-0">
               <Heading as="h3" className="text-lg text-admin-header-text">Payment</Heading>
-              <div className="flex items-center gap-2 mt-1">
+              <div className="mt-1 flex items-center gap-2">
                 {counts.unpaid > 0 ? (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-orange-100 text-orange-700">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-orange-100 px-2 py-0.5 text-xs font-semibold text-orange-700">
                     <span className="h-1.5 w-1.5 rounded-full bg-orange-500" />
                     {counts.unpaid} unpaid
                   </span>
@@ -622,38 +623,85 @@ function DashboardView({ onNavigate }: { onNavigate: (v: CashierView, shiftType?
                   <span className="text-sm text-admin-muted">All orders paid</span>
                 )}
               </div>
-              <p className="text-xs text-admin-muted mt-1">Mark an order as paid via M-Pesa, Cash, or a split of both.</p>
+              <p className="mt-1 text-xs text-admin-muted">Mark an order as paid via M-Pesa, Cash, or a split of both.</p>
             </div>
           </div>
         </Card>
 
         <Card
-          className={`p-6 transition-colors ${
+          className="h-full min-h-[168px] w-full cursor-pointer border-2 border-red-400 bg-amber-50/50 p-6 transition-colors hover:border-red-600 md:w-[80%]"
+          onClick={() => onNavigate("customer-debts")}
+        >
+          <div className="flex items-center gap-4">
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-amber-500/10">
+              <AlertTriangle size={24} className="text-amber-600" />
+            </div>
+            <div className="min-w-0">
+              <Heading as="h3" className="text-lg text-amber-700">Customer Debts</Heading>
+              <div className="mt-1 flex items-center gap-2">
+                <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-700">
+                  <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                  Debt {money(counts.debt)}
+                </span>
+              </div>
+              <p className="mt-1 text-xs text-admin-muted">Review and collect outstanding debts, then confirm pending orders with waiters at shift end.</p>
+            </div>
+          </div>
+        </Card>
+
+        <Card
+          className="h-full min-h-[168px] w-full cursor-pointer p-6 transition-colors hover:border-admin-accent md:w-[80%]"
+          onClick={() => onNavigate("orders-entry")}
+        >
+          <div className="flex items-center gap-4">
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-green-500/10">
+              <Receipt size={24} className="text-green-600" />
+            </div>
+            <div className="min-w-0">
+              <Heading as="h3" className="text-lg text-admin-header-text">Orders</Heading>
+              <div className="mt-1 flex items-center gap-2">
+                <span className="inline-flex items-center gap-1 rounded-full bg-green-100 px-2 py-0.5 text-xs font-semibold text-green-700">
+                  <span className="h-1.5 w-1.5 rounded-full bg-green-500" />
+                  {counts.total} total
+                </span>
+                {counts.unpaid > 0 && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-orange-100 px-2 py-0.5 text-xs font-semibold text-orange-700">
+                    {counts.unpaid} unpaid
+                  </span>
+                )}
+              </div>
+              <p className="mt-1 text-xs text-admin-muted">View all orders with filters and search.</p>
+            </div>
+          </div>
+        </Card>
+
+        <Card
+          className={`h-full min-h-[168px] w-full p-6 transition-colors md:w-[80%] ${
             isCashier
-              ? "opacity-40 cursor-not-allowed border-2 border-red-300 bg-red-200/60"
+              ? "cursor-not-allowed border-2 border-red-300 bg-red-200/60 opacity-40"
               : "cursor-pointer border-2 border-red-400 bg-red-50/50 hover:border-red-600"
           }`}
           onClick={isCashier ? undefined : () => onNavigate("void-entry")}
         >
           <div className="flex items-center gap-4">
-            <div className="h-12 w-12 rounded-lg bg-red-500/10 flex items-center justify-center">
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-red-500/10">
               <XCircle size={24} className="text-red-600" />
             </div>
-            <div className="flex-1 min-w-0">
+            <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2">
                 <Heading as="h3" className="text-lg text-red-700">Void Order</Heading>
                 {isCashier && (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-gray-200 text-gray-600">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-gray-200 px-2 py-0.5 text-xs font-semibold text-gray-600">
                     <Lock size={10} />
                     Manager only
                   </span>
                 )}
               </div>
-              <div className="flex items-center gap-2 mt-1">
+              <div className="mt-1 flex items-center gap-2">
                 {isCashier ? (
                   <span className="text-sm text-admin-muted">Requires manager role</span>
                 ) : counts.unpaid > 0 ? (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-700">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-700">
                     <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
                     {counts.unpaid} voidable
                   </span>
@@ -661,7 +709,7 @@ function DashboardView({ onNavigate }: { onNavigate: (v: CashierView, shiftType?
                   <span className="text-sm text-admin-muted">No voidable orders</span>
                 )}
               </div>
-              <p className="text-xs text-admin-muted mt-1">
+              <p className="mt-1 text-xs text-admin-muted">
                 {isCashier ? "Contact manager to void orders." : "Select and void an unpaid order."}
               </p>
             </div>
@@ -775,7 +823,7 @@ function ShiftEntryCard({
   )
 }
 
-function OrdersEntryView({ onSelectShift, isCashier, currentstring }: { onSelectShift: (shiftType: string | undefined, operationDay?: string) => void; isCashier: boolean; currentstring?: string }) {
+function OrdersEntryView({ onSelectShift, onBack, isCashier, currentstring }: { onSelectShift: (shiftType: string | undefined, operationDay?: string) => void; onBack: () => void; isCashier: boolean; currentstring?: string }) {
   const [shiftConfigs, setShiftConfigs] = useState<{ id: string; type: string; autoOpenTime: string; autoCloseTime: string; isActive: boolean }[]>([])
   const [opDays, setOpDays] = useState<Record<string, string>>({})
   const [unpaidCount, setUnpaidCount] = useState(0)
@@ -875,7 +923,12 @@ function OrdersEntryView({ onSelectShift, isCashier, currentstring }: { onSelect
         </div>
       ) : (
         <>
-          {activeConfigs.length > 0 && <Heading as="h2" className="text-admin-header-text text-center text-xl">Select Shift Orders</Heading>}
+          <div className="relative flex items-center justify-center">
+            <div className="absolute left-0">
+              <BackButton onClick={onBack} />
+            </div>
+            {activeConfigs.length > 0 && <Heading as="h2" className="text-admin-header-text text-center text-xl">Select Shift Orders</Heading>}
+          </div>
           {activeConfigs.length === 0 && (
             <Card className="border-red-500/30 bg-red-50/40 shadow-red-100/40">
               <CardContent className="p-5 flex flex-col items-center gap-2 text-center">
@@ -945,6 +998,7 @@ function OrdersView({ shiftType, operationDay }: { shiftType?: string; operation
   const DISPLAY_PAGE_SIZE = 20
   const user = useAuthStore((s) => s.user)
   const roleByUserId = useUserRoles()
+  const nameByUserId = useUserNames()
 
   // Initialize from preload data when available
   useEffect(() => {
@@ -1083,8 +1137,17 @@ function OrdersView({ shiftType, operationDay }: { shiftType?: string; operation
     return totals
   }, [orders])
 
+  const { matches: searchMatches } = useOrderNumberSearch(searchInput)
+  const searchMatchIds = useMemo(() => new Set(searchMatches.map((o) => o.id)), [searchMatches])
+  const { matches: dateMatches } = useOrderDateFilter(selectedDate, shiftType)
+  const dateMatchIds = useMemo(() => new Set(dateMatches.map((o) => o.id)), [dateMatches])
+  const searchableOrders = useMemo(
+    () => mergeOrderLists(mergeOrderMatches(orders, searchMatches), dateMatches),
+    [orders, searchMatches, dateMatches]
+  )
+
   const filtered = useMemo(() => {
-    let source = orders
+    let source = searchableOrders
     switch (activeTab) {
       case "MPESA":
         source = source.filter((o) => o.isPaid && o.paymentMethod === "mpesa")
@@ -1122,13 +1185,17 @@ function OrdersView({ shiftType, operationDay }: { shiftType?: string; operation
     if (!shiftType && selectedDate) {
       const selectedStr = selectedDate.toLocaleDateString("en-CA", { timeZone: "Africa/Nairobi" })
       source = source.filter((o) => {
+        // An explicit order-number lookup wins over the date filter.
+        if (searchMatchIds.has(o.id)) return true
+        // Server-resolved date matches are trusted for this operation day.
+        if (dateMatchIds.has(o.id)) return true
         const orderShiftOpDay = o.shiftId ? shiftOpDayById.get(o.shiftId) : undefined
         return orderShiftOpDay === selectedStr
       })
     }
     source.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
     return source
-  }, [orders, activeTab, searchInput, batchTotals, selectedDate, shiftType, shiftOpDayById])
+  }, [searchableOrders, activeTab, searchInput, batchTotals, selectedDate, shiftType, shiftOpDayById, searchMatchIds, dateMatchIds])
 
   const counts = useMemo(() => ({
     ALL: orders.length,
@@ -1278,7 +1345,7 @@ function OrdersView({ shiftType, operationDay }: { shiftType?: string; operation
               <span className="inline-flex items-center rounded-full bg-gray-100 px-2 py-0.5 text-xs font-semibold text-gray-700">
                 Unpaid
               </span>
-              <MarkedByBadge order={order} roles={roleByUserId} />
+              <MarkedByBadge order={order} roles={roleByUserId} names={nameByUserId} />
             </div>
           )
         }
@@ -1320,7 +1387,7 @@ function OrdersView({ shiftType, operationDay }: { shiftType?: string; operation
       case "marked":
         return <ElapsedCell from={order.unpaidAcknowledgedAt} />
       case "markedBy":
-        return <MarkedByBadge order={order} roles={roleByUserId} />
+        return <MarkedByBadge order={order} roles={roleByUserId} names={nameByUserId} />
       case "details":
         if (activeTab === "MARKED_UNPAID") {
           return (
@@ -1526,7 +1593,7 @@ function OrdersView({ shiftType, operationDay }: { shiftType?: string; operation
                 <div className="font-medium">
                   <div className="flex items-center gap-1.5">
                     <StatusBadge isPaid={detailOrder.isPaid} />
-                    <MarkedByBadge order={detailOrder} roles={roleByUserId} />
+                    <MarkedByBadge order={detailOrder} roles={roleByUserId} names={nameByUserId} />
                   </div>
                 </div>
                 <div className="text-admin-muted">Customer</div>
@@ -1601,7 +1668,7 @@ function OrdersView({ shiftType, operationDay }: { shiftType?: string; operation
   )
 }
 
-function VoidEntryView({ onSelectShift, isCashier, currentstring }: { onSelectShift: (shiftType: string | undefined, operationDay?: string) => void; isCashier: boolean; currentstring?: string }) {
+function VoidEntryView({ onSelectShift, onBack, isCashier, currentstring }: { onSelectShift: (shiftType: string | undefined, operationDay?: string) => void; onBack: () => void; isCashier: boolean; currentstring?: string }) {
   const [shiftConfigs, setShiftConfigs] = useState<{ id: string; type: string; autoOpenTime: string; autoCloseTime: string; isActive: boolean }[]>([])
   const [opDays, setOpDays] = useState<Record<string, string>>({})
   const [configsLoading, setConfigsLoading] = useState(true)
@@ -1692,7 +1759,12 @@ function VoidEntryView({ onSelectShift, isCashier, currentstring }: { onSelectSh
         </div>
       ) : (
         <>
-          {activeConfigs.length > 0 && <Heading as="h2" className="text-admin-header-text text-center text-xl">Select Shift Voids</Heading>}
+          <div className="relative flex items-center justify-center">
+            <div className="absolute left-0">
+              <BackButton onClick={onBack} />
+            </div>
+            {activeConfigs.length > 0 && <Heading as="h2" className="text-admin-header-text text-center text-xl">Select Shift Voids</Heading>}
+          </div>
           {activeConfigs.length === 0 && (
             <Card className="border-red-500/30 bg-red-50/40 shadow-red-100/40">
               <CardContent className="p-5 flex flex-col items-center gap-2 text-center">
@@ -1873,8 +1945,17 @@ function VoidView({ shiftType, operationDay }: { shiftType?: string; operationDa
     isCashier ? () => {} : () => { void refreshVoid({ silent: true }) }
   )
 
+  const { matches: searchMatches } = useOrderNumberSearch(searchInput)
+  const searchMatchIds = useMemo(() => new Set(searchMatches.map((o) => o.id)), [searchMatches])
+  const { matches: dateMatches } = useOrderDateFilter(selectedDate, shiftType)
+  const dateMatchIds = useMemo(() => new Set(dateMatches.map((o) => o.id)), [dateMatches])
+  const searchableOrders = useMemo(
+    () => mergeOrderLists(mergeOrderMatches(orders, searchMatches), dateMatches),
+    [orders, searchMatches, dateMatches]
+  )
+
   const filtered = useMemo(() => {
-    let source = orders
+    let source = searchableOrders
     if (searchInput) {
       const q = searchInput.toLowerCase()
       source = source.filter((o) => String(o.orderNumber).includes(q))
@@ -1882,13 +1963,15 @@ function VoidView({ shiftType, operationDay }: { shiftType?: string; operationDa
     if (!shiftType && selectedDate) {
       const selectedStr = selectedDate.toLocaleDateString("en-CA", { timeZone: "Africa/Nairobi" })
       source = source.filter((o) => {
+        if (searchMatchIds.has(o.id)) return true
+        if (dateMatchIds.has(o.id)) return true
         const orderShiftOpDay = o.shiftId ? shiftOpDayById.get(o.shiftId) : undefined
         return orderShiftOpDay === selectedStr
       })
     }
     source.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
     return source
-  }, [orders, searchInput, selectedDate, shiftType, shiftOpDayById])
+  }, [searchableOrders, searchInput, selectedDate, shiftType, shiftOpDayById, searchMatchIds, dateMatchIds])
 
   // Pagination: slice filtered data for current page
   const totalPages = Math.max(1, Math.ceil(filtered.length / DISPLAY_PAGE_SIZE))
@@ -2047,95 +2130,34 @@ function VoidView({ shiftType, operationDay }: { shiftType?: string; operationDa
         </>
       )}
 
-      <Dialog open={selectedOrder !== null} onOpenChange={(open) => { if (!open) { setSelectedOrder(null); setVoidReason("") } }}>
-        <DialogContent className="sm:max-w-md max-h-[85vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle>Void Order #{selectedOrder?.orderNumber}</DialogTitle>
-            <DialogDescription>
-              This will void the entire order and restore all items to stock. This action cannot be undone.
-            </DialogDescription>
-          </DialogHeader>
-
-          {selectedOrder && (
-            <div className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2 rounded-lg border border-admin-card-border bg-admin-content p-4 text-sm">
-                <div className="text-admin-muted">Waiter</div>
-                <div className="font-medium">{selectedOrder.User?.name ?? "—"}</div>
-                <div className="text-admin-muted">Total</div>
-                <div className="font-medium">{money(selectedOrder.totalPrice)}</div>
-                <div className="text-admin-muted">Items</div>
-                <div className="font-medium">{selectedOrder.OrderItem.length}</div>
-              </div>
-
-              <div className="space-y-2">
-                {selectedOrder.OrderItem.map((item) => {
-                  const accomp = [item.Starch?.name, item.Vegetable?.name].filter(Boolean).join(", ")
-                  return (
-                    <div
-                      key={`${item.orderId}-${item.menuId}`}
-                      className="flex items-start justify-between gap-3 rounded-lg border-2 border-red-300 bg-red-50/50 p-3"
-                    >
-                      <div>
-                        <div className="font-medium text-red-700">{item.name}</div>
-                        <div className="mt-0.5 text-xs text-red-600">
-                          {item.qty} x {money(item.price)}
-                          {accomp ? ` — ${accomp}` : ""}
-                        </div>
-                      </div>
-                      <div className="font-semibold text-red-700">{money(item.qty * item.price)}</div>
-                    </div>
-                  )
-                })}
-              </div>
-
-              <div className="flex items-center justify-between rounded-lg bg-red-100 p-4">
-                <span className="font-medium text-admin-header-text">Total</span>
-                <span className="text-lg font-bold text-admin-header-text">{money(selectedOrder.totalPrice)}</span>
-              </div>
-
-              <div className="space-y-2">
-                <label className="text-sm font-medium text-admin-header-text">Reason (optional)</label>
-                <div className="flex flex-wrap gap-2">
-                  {["Customer changed order", "Wrong item served", "Other"].map((reason) => (
-                    <Button
-                      key={reason}
-                      type="button"
-                      variant={voidReason === reason ? "default" : "outline"}
-                      size="sm"
-                      onClick={() => setVoidReason(voidReason === reason ? "" : reason)}
-                    >
-                      {reason}
-                    </Button>
-                  ))}
-                </div>
-              </div>
-
-              <DialogFooter>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => { setSelectedOrder(null); setVoidReason("") }}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  type="button"
-                  variant="destructive"
-                  onClick={handleVoidOrder}
-                  disabled={voiding}
-                >
-                  {voiding ? "Voiding..." : "Confirm Void"}
-                </Button>
-              </DialogFooter>
-            </div>
-          )}
-        </DialogContent>
-      </Dialog>
+      <VoidOrderDialog
+        open={selectedOrder !== null}
+        onOpenChange={(open) => { if (!open) { setSelectedOrder(null); setVoidReason("") } }}
+        order={selectedOrder ? {
+          orderNumber: selectedOrder.orderNumber,
+          waiterName: selectedOrder.User?.name ?? "—",
+          totalPrice: Number(selectedOrder.totalPrice),
+          items: selectedOrder.OrderItem.map((item) => {
+            const accomp = [item.Starch?.name, item.Vegetable?.name].filter(Boolean).join(", ")
+            return {
+              key: `${item.orderId}-${item.menuId}-${item.starchId ?? ""}-${item.vegetableId ?? ""}`,
+              name: item.name,
+              qty: item.qty,
+              price: Number(item.price),
+              accompaniments: accomp || undefined,
+            }
+          }),
+        } : null}
+        reason={voidReason}
+        onReasonChange={setVoidReason}
+        onConfirm={handleVoidOrder}
+        processing={voiding}
+      />
     </div>
   )
 }
 
-function PaymentEntryView({ onSelectShift, isCashier, currentstring }: { onSelectShift: (shiftType: string | undefined, operationDay?: string) => void; isCashier: boolean; currentstring?: string }) {
+function PaymentEntryView({ onSelectShift, onBack, isCashier, currentstring }: { onSelectShift: (shiftType: string | undefined, operationDay?: string) => void; onBack: () => void; isCashier: boolean; currentstring?: string }) {
   const [shiftConfigs, setShiftConfigs] = useState<{ id: string; type: string; autoOpenTime: string; autoCloseTime: string; isActive: boolean }[]>([])
   const [opDays, setOpDays] = useState<Record<string, string>>({})
   const [unpaidCount, setUnpaidCount] = useState(0)
@@ -2235,7 +2257,12 @@ function PaymentEntryView({ onSelectShift, isCashier, currentstring }: { onSelec
         </div>
       ) : (
         <>
-          {activeConfigs.length > 0 && <Heading as="h2" className="text-admin-header-text text-center text-xl">Select Shift Payments</Heading>}
+          <div className="relative flex items-center justify-center">
+            <div className="absolute left-0">
+              <BackButton onClick={onBack} />
+            </div>
+            {activeConfigs.length > 0 && <Heading as="h2" className="text-admin-header-text text-center text-xl">Select Shift Payments</Heading>}
+          </div>
           {activeConfigs.length === 0 && (
             <Card className="border-red-500/30 bg-red-50/40 shadow-red-100/40">
               <CardContent className="p-5 flex flex-col items-center gap-2 text-center">
@@ -2322,6 +2349,7 @@ function PaymentView({ shiftType, operationDay }: { shiftType?: string; operatio
   const PAGE_SIZE = 50
   const user = useAuthStore((s) => s.user)
   const roleByUserId = useUserRoles()
+  const nameByUserId = useUserNames()
 
   // Initialize from preload data when available
   useEffect(() => {
@@ -2496,8 +2524,17 @@ function PaymentView({ shiftType, operationDay }: { shiftType?: string; operatio
     return () => body.removeEventListener("scroll", onScroll)
   }, [loading])
 
+  const { matches: orderSearchMatches } = useOrderNumberSearch(orderSearch)
+  const orderSearchMatchIds = useMemo(() => new Set(orderSearchMatches.map((o) => o.id)), [orderSearchMatches])
+  const { matches: dateMatches } = useOrderDateFilter(selectedDate, shiftType)
+  const dateMatchIds = useMemo(() => new Set(dateMatches.map((o) => o.id)), [dateMatches])
+  const searchableOrders = useMemo(
+    () => mergeOrderLists(mergeOrderMatches(orders, orderSearchMatches), dateMatches),
+    [orders, orderSearchMatches, dateMatches]
+  )
+
   const filtered = useMemo(() => {
-    let source = orders
+    let source = searchableOrders
     if (payCategory === "NEW") {
       source = source.filter((o) => !o.unpaidAcknowledged)
     } else if (payCategory === "MARKED") {
@@ -2510,13 +2547,15 @@ function PaymentView({ shiftType, operationDay }: { shiftType?: string; operatio
     if (!shiftType && selectedDate) {
       const selectedStr = selectedDate.toLocaleDateString("en-CA", { timeZone: "Africa/Nairobi" })
       source = source.filter((o) => {
+        if (orderSearchMatchIds.has(o.id)) return true
+        if (dateMatchIds.has(o.id)) return true
         const orderShiftOpDay = o.shiftId ? shiftOpDayById.get(o.shiftId) : undefined
         return orderShiftOpDay === selectedStr
       })
     }
     source.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
     return source
-  }, [orders, orderSearch, selectedDate, payCategory, shiftType, shiftOpDayById])
+  }, [searchableOrders, orderSearch, selectedDate, payCategory, shiftType, shiftOpDayById, orderSearchMatchIds, dateMatchIds])
 
   // The marked-unpaid chase count — the same figure as the sidebar cashier
   // badge, so the number can be traced: sidebar → All Shifts card → this
@@ -2708,7 +2747,7 @@ function PaymentView({ shiftType, operationDay }: { shiftType?: string; operatio
       case "createdAt":
         return formatDate(order.createdAt)
       case "markedBy":
-        return <MarkedByBadge order={order} roles={roleByUserId} />
+        return <MarkedByBadge order={order} roles={roleByUserId} names={nameByUserId} />
       case "action":
         return (
           <div className="flex justify-center gap-2">

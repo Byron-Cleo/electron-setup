@@ -811,6 +811,24 @@ router.get("/voids", async (req, res) => {
   }
 });
 
+/** One pending order behind a customer (or waiter) balance in the outstanding report. */
+interface OutstandingOrderRow {
+  id: string;
+  orderNumber: number;
+  customerId: string | null;
+  customerName: string;
+  customerPhone: string | null;
+  waiterId: string;
+  waiterName: string;
+  cashierId: string | null;
+  cashierName: string | null;
+  unpaidAcknowledged: boolean;
+  totalPrice: number;
+  createdAt: string;
+  mealType: string;
+  paymentMethod: string;
+}
+
 // GET /api/reports/outstanding?type=DAY&from=YYYY-MM-DD&to=YYYY-MM-DD
 // Customers' outstanding report: every UNPAID, non-void order that belongs to a
 // shift of the selected type in the date range, grouped by the customer assigned
@@ -818,7 +836,10 @@ router.get("/voids", async (req, res) => {
 // and shift report use for their `outstanding` figure — so the per-customer rows
 // (including an "Unassigned" bucket) always sum exactly to that outstanding.
 router.get("/outstanding", async (req, res) => {
-  const { type, date, from, to } = req.query;
+  const { type, date, from, to, customerId, waiterId } = req.query;
+
+  const customerIdFilter = customerId ? String(customerId) : null;
+  const waiterIdFilter = waiterId ? String(waiterId) : null;
 
   // Shift types are configured as free strings (DAY/NIGHT today); filter by the
   // exact value the caller passed so custom configurations keep working.
@@ -987,6 +1008,83 @@ router.get("/outstanding", async (req, res) => {
       customers.reduce((sum, row) => sum + row.outstanding, 0)
     );
 
+    let orderRows: OutstandingOrderRow[] = [];
+    if (customerIdFilter || waiterIdFilter) {
+      const detailOrders =
+        shiftIds.length > 0
+          ? await prisma.order.findMany({
+              where: {
+                shiftId: { in: shiftIds },
+                isPaid: false,
+                isVoid: false,
+                ...(customerIdFilter ? { customerId: customerIdFilter } : {}),
+                ...(waiterIdFilter ? { customerId: null, userId: waiterIdFilter } : {}),
+              },
+              select: {
+                id: true,
+                orderNumber: true,
+                customerId: true,
+                totalPrice: true,
+                createdAt: true,
+                mealType: true,
+                paymentMethod: true,
+                unpaidAcknowledged: true,
+                unpaidAcknowledgedById: true,
+                customerAssignedById: true,
+                userId: true,
+                Customer: { select: { id: true, name: true, phone: true } },
+                User: { select: { id: true, name: true } },
+              },
+              orderBy: { createdAt: "asc" },
+            })
+          : [];
+
+      const cashierIds = Array.from(
+        new Set(
+          detailOrders
+            .flatMap((order) => [order.unpaidAcknowledgedById, order.customerAssignedById])
+            .filter((id): id is string => Boolean(id))
+        )
+      );
+      const cashiers =
+        cashierIds.length > 0
+          ? await prisma.user.findMany({
+              where: { id: { in: cashierIds } },
+              select: { id: true, name: true },
+            })
+          : [];
+      const cashierNameById = new Map(cashiers.map((user) => [user.id, user.name]));
+
+      orderRows = detailOrders.map((order) => {
+        // The cashier behind a debt is whoever assigned the customer to it.
+        // The scheduler marks orders unpaid at shift auto-close with no human
+        // actor, so an order can be "system marked" and still be owned by the
+        // cashier who attached the customer afterwards — that cashier is the
+        // one shown. A customer-assigned order without a recorded assigner
+        // falls back to whoever marked it unpaid; an order with neither (no
+        // customer, no marker) stays nameless and renders as System Marked.
+        const cashierId = order.customerId
+          ? order.customerAssignedById ?? order.unpaidAcknowledgedById ?? null
+          : order.unpaidAcknowledgedById ?? null;
+        return {
+          id: order.id,
+          orderNumber: order.orderNumber,
+          customerId: order.customerId,
+          customerName: order.Customer?.name ?? "Unknown customer",
+          customerPhone: order.Customer?.phone ?? null,
+          waiterId: order.userId,
+          waiterName: order.User?.name ?? "Unknown",
+          cashierId,
+          cashierName: cashierId ? cashierNameById.get(cashierId) ?? "Unknown" : null,
+          unpaidAcknowledged: order.unpaidAcknowledged,
+          totalPrice: round2(Number(order.totalPrice ?? 0)),
+          createdAt: order.createdAt.toISOString(),
+          mealType: order.mealType,
+          paymentMethod: order.paymentMethod,
+        };
+      });
+    }
+
     res.json({
       shiftType,
       from: from ? String(from) : date ? String(date) : null,
@@ -1003,6 +1101,7 @@ router.get("/outstanding", async (req, res) => {
       },
       customers,
       systemMarked,
+      orders: orderRows,
     });
   } catch (e) {
     console.error("Error getting customers outstanding report:", e);

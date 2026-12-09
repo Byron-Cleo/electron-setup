@@ -4,7 +4,7 @@ import { Pagination, type PaginationProps } from "@/components/ui/pagination"
 import { cn } from "@/lib/utils"
 
 interface Column {
-  label: string
+  label: ReactNode
   key: string
   isAction?: boolean
   align?: "left" | "right" | "center"

@@ -148,7 +148,8 @@ electron.contextBridge.exposeInMainWorld("electron", {
   },
   order: {
     create: (data: any) => electron.ipcRenderer.invoke("order:create", data),
-    getAll: (orderNumber?: number) => electron.ipcRenderer.invoke("order:get-all", orderNumber),
+    getAll: (params?: { orderNumber?: number; search?: string; operationDay?: string; limit?: number; offset?: number }) =>
+      electron.ipcRenderer.invoke("order:get-all", params),
     getCount: () => electron.ipcRenderer.invoke("order:get-count"),
     getUnpaidCount: () => electron.ipcRenderer.invoke("order:get-unpaid-count"),
     getPendingVoids: (userId: string) =>

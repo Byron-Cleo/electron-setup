@@ -840,12 +840,20 @@ export async function getUnpaidOrderCount(): Promise<number> {
   return res.count
 }
 
-export async function getOrders(options?: { orderNumber?: number; limit?: number; offset?: number; shiftId?: string; createdAt?: string }): Promise<{ orders: Order[]; total: number } | Order[]> {
+export async function getOrders(options?: { orderNumber?: number; search?: string; operationDay?: string; limit?: number; offset?: number; shiftId?: string; createdAt?: string }): Promise<{ orders: Order[]; total: number } | Order[]> {
   if (window.electron?.order?.getAll) {
-    return window.electron.order.getAll(options?.orderNumber)
+    return window.electron.order.getAll({
+      orderNumber: options?.orderNumber,
+      search: options?.search,
+      operationDay: options?.operationDay,
+      limit: options?.limit,
+      offset: options?.offset,
+    })
   }
   const query = new URLSearchParams()
   if (options?.orderNumber !== undefined) query.append('orderNumber', String(options.orderNumber))
+  if (options?.search) query.append('search', options.search)
+  if (options?.operationDay) query.append('operationDay', options.operationDay)
   if (options?.limit) query.append('limit', String(options.limit))
   if (options?.offset) query.append('offset', String(options.offset))
   if (options?.shiftId) query.append('shiftId', options.shiftId)
@@ -873,13 +881,19 @@ export async function getDashboardSummary(): Promise<DashboardSummary> {
   return apiFetch("/dashboard/summary")
 }
 
-export async function voidOrder(orderId: string, voidedById: string, reason?: string): Promise<Order> {
+export async function voidOrder(
+  orderId: string,
+  voidedById: string,
+  reason?: string,
+  options?: { allowPastShift?: boolean },
+): Promise<Order> {
+  const allowPastShift = options?.allowPastShift === true ? true : undefined
   if (window.electron?.order?.void) {
-    return window.electron.order.void(orderId, { voidedById, reason })
+    return window.electron.order.void(orderId, { voidedById, reason, allowPastShift })
   }
   return apiFetch(`/orders/${orderId}/void`, {
     method: "POST",
-    body: JSON.stringify({ voidedById, reason }),
+    body: JSON.stringify({ voidedById, reason, allowPastShift }),
   })
 }
 
@@ -1104,6 +1118,10 @@ export async function getCustomersOutstanding(params: {
   from?: string
   to?: string
   date?: string
+  /** Drill-down: also return the individual pending orders of this customer. */
+  customerId?: string
+  /** Drill-down: also return the individual pending orders of this waiter. */
+  waiterId?: string
 }): Promise<CustomersOutstandingReport> {
   if (window.electron?.report?.getCustomersOutstanding) {
     return window.electron.report.getCustomersOutstanding(params)
@@ -1113,6 +1131,8 @@ export async function getCustomersOutstanding(params: {
   if (params.from) query.set("from", params.from)
   if (params.to) query.set("to", params.to)
   if (params.date) query.set("date", params.date)
+  if (params.customerId) query.set("customerId", params.customerId)
+  if (params.waiterId) query.set("waiterId", params.waiterId)
   return apiFetch(`/reports/outstanding?${query.toString()}`)
 }
 

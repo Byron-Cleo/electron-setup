@@ -2,7 +2,7 @@
 
 ## Platform
 
-Not Specified
+frontend + backend
 
 ## Status
 
@@ -10,11 +10,96 @@ Complete
 
 ## Goals
 
+1. **Customer Debts card** on Cashier dashboard with "Customer Debts" title
+2. **Day/Night shift cards** showing outstanding orders grouped by shift (mirroring Reports-II structure)
+3. **Day drill-down** — click a shift date → customer table (pending orders, outstanding, last order) + system-marked waiter table + reconciliation footer
+4. **Customer order drill-down** — click a customer → every pending order of that customer for that day, listed one by one (order number, time, meal type, waiter, cashier, amount) with a Back button to the day's customer list
+5. **System-marked (waiter) drill-down** — click a waiter → that waiter's unassigned orders with pay/void actions
+6. **Payment integration** — individual and batch payments (cash, M-Pesa, partial) using existing Cashier payment flow
+7. **Cashier name on every row** — the cashier behind each debt, resolved server-side
+8. **Live refresh** — auto-update when orders are paid/voided/marked
 
 ## Notes
 
+**Components** (`desktop/ui/components/cashier/`):
+- `CustomerDebts.tsx` — shell: DAY/NIGHT shift cards → last-7-days shift list
+- `CustomerDebtDetail.tsx` — one day: summary tiles, customer table, system-marked table, reconciliation footer
+- `CustomerOrderDetail.tsx` — one customer on one day: the pending order list + tiles
+- `WaiterOrderDetail.tsx` — one waiter's system-marked orders
+- `PendingOrdersTable.tsx` — shared order table (selection, single/batch pay, void)
+- `PaymentMethodDialog.tsx` — shadcn `Dialog` payment dialog (cash / M-Pesa / partial split)
+- `debt-utils.ts` — shared formatting helpers
+
+**Backend drill-down**: `GET /api/reports/outstanding` accepts `customerId` or `waiterId` and then also returns `orders[]` — every unpaid, non-void order in the same shift scope, each with `orderNumber`, `waiterName`, `cashierName`, `totalPrice`, `createdAt`, `mealType`. The listed orders always sum back to the report row they were opened from.
+
+**Cashier name resolution** (backend, one batched user read per request):
+1. A customer-assigned debt belongs to the cashier who attached the customer — `customerAssignedById`
+2. else `unpaidAcknowledgedById` — the cashier/manager who marked the order unpaid
+3. else null — no customer and no cashier → "System Marked"
+
+The scheduler marks a shift's pending orders unpaid at auto-close with no human actor (`unpaidAcknowledgedById: null`), so a customer-assigned order can be "system marked" and still be owned by the cashier who attached the customer afterwards. That cashier is always the one shown. The same rule applies to the Cashier tabs' badge (`MarkedByBadge`), which shows the assigning cashier's name via `useUserNames()`.
+
+**Order-number search** (`desktop/ui/hooks/useOrderNumberSearch.ts`):
+- The cashier tabs hold only the newest page of orders in memory and page the rest in on demand, so filtering that in-memory set could never reach an order created before the loaded page.
+- The search box now resolves the typed digits against the database: `GET /api/orders?search=<digits>` (digits-only, `CAST("orderNumber" AS TEXT) LIKE '%q%'`, max 200 hits) and the hits are merged into the displayed rows.
+- An explicit order-number lookup wins over the date filter; the active category tab still applies.
+- Wired into the Orders, Payment and Void tabs.
+
+**Payment Integration** (reuse existing):
+- `validateSplit`, `allocateBatchSplit` from `lib/payment.ts`
+- `updateOrderPayment` from `lib/api.ts`
+
+**Void Integration** (reuse existing):
+- `voidOrder` from `lib/api.ts`
+
+**Live Refresh Events**:
+```typescript
+useLiveRefresh(
+  ["order.created", "order.paid", "order.voided", "order.unpaid-ack", "order.unpaid-ack-undo", "order.customer-assigned", "order.customer-unassigned"],
+  () => { load() }
+)
+```
+
+**Files**:
+- Create: `desktop/ui/components/cashier/{CustomerDebts,CustomerDebtDetail,CustomerOrderDetail,WaiterOrderDetail,PendingOrdersTable,PaymentMethodDialog}.tsx`, `debt-utils.ts`
+- Modify: `backend/routes/dailyReport.ts`, `desktop/electron/ipc-handlers.ts`, `desktop/ui/lib/api.ts`, `desktop/ui/types/electron.d.ts`, `desktop/ui/pages/admin/Cashier.tsx`
+
+**Branch**: `feature/cashier/customer-debts`
 
 ## History
+
+### frontend + backend - 2026-12-08 — Cashier Debt Ownership + Order-Number Search
+
+- **Cashier ownership rule** — a customer-assigned debt is labelled with the cashier who attached the customer (`customerAssignedById`), falling back to whoever marked the order unpaid (`unpaidAcknowledgedById`), then to "System Marked". This covers orders the scheduler marked unpaid at shift auto-close with no human actor, which are still owned by the cashier who assigned the customer afterwards
+- **Orders tab badge** — `MarkedByBadge` shows the assigning cashier's name (resolved through the new `useUserNames()` hook) for customer-assigned orders instead of the generic "System Marked" label
+- **Order-number search fixed** — the cashier Orders/Payment/Void tabs only held the newest page of orders in memory and filtered that set client-side, so an order created before the loaded page (e.g. #22070 on 8 Dec, 160 orders back) could never be found. The search now resolves against the database: `GET /api/orders?search=<digits>` (digits-only, text-cast contains-match, max 200 hits) merged into the displayed rows, with an explicit lookup winning over the date filter
+- **Verified** — `search=22070` returns exactly order #22070 (AAS, KSH 500, unpaid) and it renders in the All Shifts orders tab with the "Damah" badge; the AAS customer drill-down still lists all 25 orders for 8 Dec with Damah on every row
+
+### frontend + backend - 2026-12-08 — Customer Debts Drill-Down (per-customer order list)
+
+- **Customer Debts card** on Cashier dashboard, DAY/NIGHT shift cards → last-7-days shift list → per-day customer table
+- **Customer drill-down** — clicking a customer lists all of their pending orders for that day one by one: order number, time, meal type, waiter, cashier, amount, with Pay per order and a select-and-batch-pay bar. Back button returns to the day's customer list, and another customer can be picked from there
+- **Waiter drill-down** — clicking a waiter in the System Marked table lists that waiter's unassigned orders with Pay and Void
+- **Backend drill-down** — `GET /api/reports/outstanding?type=&date=&customerId=|waiterId=` now also returns the individual `orders[]` behind the row (server-side, no 100-record client-side page limit)
+- **Cashier name on every row** — resolved server-side from `unpaidAcknowledgedById`, falling back to `customerAssignedById` for orders the scheduler marked unpaid at shift auto-close (no human actor); verified on AAS / 8 Dec 2026 — all 25 rows now show the cashier
+- **File split** — the single 1332-line `CustomerDebts.tsx` (which did not compile) is now 7 focused files; `tsc -b`, `vite build`, backend `tsc` and scoped ESLint are clean
+- **Browser-verified** — Day Debt → 8 Dec 2026 → AAS (25 orders, KSH 8,310) → back → CALLFAST (5 orders) → back → Caterina system-marked (4 orders)
+
+### frontend - 2026-12-08 — Customer Debts Card in Cashier Section
+
+- **Customer Debts card** on Cashier dashboard with summary tiles (Total Outstanding, Customers with Debt, Unpaid Orders, System Marked)
+- **Day/Night shift cards** mirroring Reports-II structure showing customer-assigned and system-marked (waiter) outstanding orders
+- **Customer debt detail view** — click a customer → shows all unpaid orders (oldest first) with per-order pay buttons and batch payment
+- **System-marked (waiter) debt view** — click "System Marked" → shows waiter's orders with pay/void actions
+- **Payment integration** — individual and batch payments (cash, M-Pesa, partial) reusing existing Cashier payment infrastructure
+- **Void integration** for system-marked orders following existing void flow
+- **Cashier name display** on each order (from `unpaidAcknowledgedById` → `useUserRoles()` hook)
+- **Live refresh** via `useLiveRefresh` on order events
+
+- **Files created**: `desktop/ui/components/cashier/CustomerDebts.tsx` (main component with sub-components: CustomerDebtDetail, WaiterDebtDetail, PaymentMethodDialog)
+- **Files modified**: `desktop/ui/pages/admin/Cashier.tsx` (added Customer Debts card to dashboard, added customer-debts view)
+- **Build passes**: frontend `tsc -b` + `vite build` clean, backend `tsc` clean
+- **Branch**: `feature/cashier/customer-debts`
 
 ### frontend + backend - 2026-12-08 — Cashier Loading Indicators & 100-Record Batch Pagination
 
