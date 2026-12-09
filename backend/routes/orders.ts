@@ -1,7 +1,7 @@
 import { Router } from "express";
 import prisma from "../db/db.js";
 import { emitLiveEvent } from "../events.js";
-import { ServiceTime } from "../db/generated/prisma/client.js";
+import { Prisma, ServiceTime } from "../db/generated/prisma/client.js";
 import {
   InsufficientPoolError,
   assertLinesServable,
@@ -152,13 +152,49 @@ router.get("/pending-voids", async (req, res) => {
 });
 
 router.get("/", async (req, res) => {
-  let where: { orderNumber?: number } = {};
+  const where: Prisma.OrderWhereInput = {};
   if (req.query.orderNumber !== undefined) {
     const n = Number(req.query.orderNumber);
     if (!Number.isInteger(n) || n < 1) {
       return res.status(400).json({ error: "orderNumber must be a positive integer" });
     }
-    where = { orderNumber: n };
+    where.orderNumber = n;
+  }
+
+  // Partial order-number search across the WHOLE table, not just the loaded
+  // page. The cashier tabs only hold the newest orders in memory, so an order
+  // created before that page is invisible to a client-side filter. "orderNumber"
+  // is an Int column, so a contains-match has to be done on its text form.
+  if (req.query.search !== undefined) {
+    const q = String(req.query.search).trim();
+    if (q !== "") {
+      if (!/^\d+$/.test(q)) {
+        return res.status(400).json({ error: "search must contain digits only" });
+      }
+      const matches = await prisma.$queryRaw<{ id: string }[]>(
+        Prisma.sql`SELECT id FROM "Order" WHERE CAST("orderNumber" AS TEXT) LIKE ${`%${q}%`} ORDER BY "createdAt" DESC LIMIT 200`
+      );
+      where.id = { in: matches.map((match) => match.id) };
+    }
+  }
+
+  // Date filter across the WHOLE table (by shift operation day). The cashier
+  // tabs only hold the newest page in memory, so a client-side date filter can
+  // never surface orders from an earlier day. "operationDay" is stored as a
+  // UTC-midnight @db.Date, so we match it exactly.
+  if (req.query.operationDay !== undefined) {
+    const day = String(req.query.operationDay).trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) {
+      return res.status(400).json({ error: "operationDay must be YYYY-MM-DD" });
+    }
+    const opDay = new Date(`${day}T00:00:00.000Z`);
+    const shifts = await prisma.shift.findMany({
+      where: { operationDay: opDay },
+      select: { id: true },
+    });
+    const shiftIds = shifts.map((s) => s.id);
+    // No shift for that day -> no orders for that day.
+    where.shiftId = { in: shiftIds.length > 0 ? shiftIds : ["00000000-0000-0000-0000-000000000000"] };
   }
 
   // Pagination params: limit (default 100), offset (default 0)
@@ -702,10 +738,61 @@ router.post("/:id/unassign-customer", async (req, res) => {
   }
 });
 
+// Past-shift void bypass.
+//
+// A manager or admin working the Customer Outstanding Debts journey can see a
+// waiter's system-marked orders for a shift that has already closed. Voiding
+// one is legitimate there: the manager has the full order list in front of
+// them and the reason is visible, which is exactly the visibility the normal
+// "cannot void an order from a different shift" guard is protecting.
+//
+// The bypass is deliberately narrow:
+//   - the client must explicitly ask for it (`allowPastShift`), so it only
+//     applies inside that journey;
+//   - the requester must hold the admin or manager role;
+//   - the order must be system-marked (no customer attached) — customer
+//     orders keep the normal rule;
+//   - the order must have been placed inside its shift's operation window,
+//     and that window must have passed by now. A shift that is still open
+//     (or whose window has not elapsed) always follows the normal rule.
+async function canVoidPastShift(args: {
+  order: { shiftId: string | null; customerId: string | null; createdAt: Date };
+  voidedById: string;
+  allowPastShift: unknown;
+}): Promise<boolean> {
+  const { order, voidedById, allowPastShift } = args;
+  if (allowPastShift !== true) return false;
+  if (!order.shiftId) return false;
+  if (order.customerId) return false;
+
+  const user = await prisma.user.findUnique({
+    where: { id: voidedById },
+    select: { role: true, roles: true },
+  });
+  if (!user) return false;
+  const roles = user.roles.length > 0 ? user.roles : [user.role];
+  if (!roles.includes("admin") && !roles.includes("manager")) return false;
+
+  const shift = await prisma.shift.findUnique({
+    where: { id: order.shiftId },
+    select: { autoOpenTime: true, autoCloseTime: true, isOpen: true },
+  });
+  if (!shift) return false;
+  if (shift.isOpen) return false;
+
+  const openedAt = new Date(shift.autoOpenTime).getTime();
+  const closedAt = new Date(shift.autoCloseTime).getTime();
+  const createdAt = new Date(order.createdAt).getTime();
+  if (createdAt < openedAt || createdAt > closedAt) return false;
+  if (Date.now() <= closedAt) return false;
+
+  return true;
+}
+
 // Void an order
 router.post("/:id/void", async (req, res) => {
   const { id } = req.params;
-  const { voidedById, reason } = req.body;
+  const { voidedById, reason, allowPastShift } = req.body;
 
   if (!voidedById) {
     return res.status(400).json({ error: "voidedById is required" });
@@ -735,7 +822,14 @@ router.post("/:id/void", async (req, res) => {
     const currentShift = await resolveCurrentShift();
 
     if (currentShift && order.shiftId && order.shiftId !== currentShift.id) {
-      return res.status(400).json({ error: "Cannot void order from a different shift" });
+      const pastShiftAllowed = await canVoidPastShift({
+        order,
+        voidedById,
+        allowPastShift,
+      });
+      if (!pastShiftAllowed) {
+        return res.status(400).json({ error: "Cannot void order from a different shift" });
+      }
     }
     // Block void of a shiftless (orphaned) order when a current shift is open
     if (currentShift && !order.shiftId) {

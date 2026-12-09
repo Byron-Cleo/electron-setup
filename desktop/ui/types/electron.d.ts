@@ -919,6 +919,8 @@ interface Shift {
   revenueTotal?: number;
   /** Unpaid portion of revenueTotal. */
   outstanding?: number;
+  /** System-marked (unassigned) outstanding amount. */
+  unassignedOutstanding?: number;
   driftMinutes?: number | null;
 }
 
@@ -1061,6 +1063,25 @@ interface SystemMarkedRow {
   lastOrderAt: string;
 }
 
+/** One pending order behind a customer (or waiter) balance in the outstanding report. */
+interface OutstandingOrderRow {
+  id: string;
+  orderNumber: number;
+  customerId: string | null;
+  customerName: string;
+  customerPhone: string | null;
+  waiterId: string;
+  waiterName: string;
+  /** The cashier/manager who marked the order unpaid — null when system marked. */
+  cashierId: string | null;
+  cashierName: string | null;
+  unpaidAcknowledged: boolean;
+  totalPrice: number;
+  createdAt: string;
+  mealType: string;
+  paymentMethod: string;
+}
+
 interface CustomersOutstandingReport {
   shiftType: string | null;
   from: string | null;
@@ -1078,6 +1099,8 @@ interface CustomersOutstandingReport {
   };
   customers: CustomerOutstandingRow[];
   systemMarked: SystemMarkedRow[];
+  /** Individual pending orders — only returned when a customer/waiter drill-down is requested. */
+  orders?: OutstandingOrderRow[];
 }
 
 interface ShiftReportMeta {
@@ -1576,11 +1599,11 @@ interface ElectronAPI {
   };
   order: {
     create: (data: CreateOrderData) => Promise<Order>;
-    getAll: (orderNumber?: number) => Promise<Order[]>;
+    getAll: (params?: { orderNumber?: number; search?: string; operationDay?: string; limit?: number; offset?: number }) => Promise<Order[]>;
     getCount: () => Promise<{ count: number }>;
     getUnpaidCount: () => Promise<{ count: number }>;
     getPendingVoids: (userId: string) => Promise<Order[]>;
-    void: (orderId: string, data: { voidedById: string; reason?: string }) => Promise<Order>;
+    void: (orderId: string, data: { voidedById: string; reason?: string; allowPastShift?: boolean }) => Promise<Order>;
     updatePayment: (orderId: string, data: { paymentMethod: "cash" | "mpesa" | "mpesa-cash-partial"; paymentType?: "SINGLE" | "BATCH"; batchId?: string; mpesaAmount?: number; cashAmount?: number }) => Promise<Order>;
     markUnpaid: (orderId: string, data: { acknowledgedById: string; customerId?: string }) => Promise<Order>;
     unmarkUnpaid: (orderId: string) => Promise<Order>;

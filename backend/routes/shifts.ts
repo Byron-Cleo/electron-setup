@@ -87,7 +87,7 @@ router.get("/", async (req, res) => {
       listedIds.length > 0
         ? await prisma.order.findMany({
             where: { shiftId: { in: listedIds } },
-            select: { shiftId: true, isVoid: true, isPaid: true, totalPrice: true },
+            select: { shiftId: true, isVoid: true, isPaid: true, totalPrice: true, customerId: true },
           })
         : [];
 
@@ -95,10 +95,10 @@ router.get("/", async (req, res) => {
 
     const totalsByShiftId = new Map<
       string,
-      { totalOrders: number; voidCount: number; unpaidOrders: number; revenue: number; revenueTotal: number; outstanding: number }
+      { totalOrders: number; voidCount: number; unpaidOrders: number; revenue: number; revenueTotal: number; outstanding: number; unassignedOutstanding: number }
     >();
     for (const shift of shifts) {
-      totalsByShiftId.set(shift.id, { totalOrders: 0, voidCount: 0, unpaidOrders: 0, revenue: 0, revenueTotal: 0, outstanding: 0 });
+      totalsByShiftId.set(shift.id, { totalOrders: 0, voidCount: 0, unpaidOrders: 0, revenue: 0, revenueTotal: 0, outstanding: 0, unassignedOutstanding: 0 });
     }
     for (const order of listedOrders) {
       const agg = totalsByShiftId.get(order.shiftId);
@@ -113,10 +113,15 @@ router.get("/", async (req, res) => {
       // what the shift list shows, matching the report's revenue tile.
       const amount = Number(order.totalPrice);
       agg.revenueTotal += amount;
-      if (order.isPaid) agg.revenue += amount;
-      else {
+      if (order.isPaid) {
+        agg.revenue += amount;
+      } else {
         agg.unpaidOrders += 1;
         agg.outstanding += amount;
+        // Track system-marked (unassigned) outstanding: unpaid + no customer
+        if (!order.customerId) {
+          agg.unassignedOutstanding += amount;
+        }
       }
     }
 
@@ -126,7 +131,7 @@ router.get("/", async (req, res) => {
     const enriched = shifts.map((shift) => {
       const agg =
         totalsByShiftId.get(shift.id) ??
-        { totalOrders: 0, voidCount: 0, unpaidOrders: 0, revenue: 0, revenueTotal: 0, outstanding: 0 };
+        { totalOrders: 0, voidCount: 0, unpaidOrders: 0, revenue: 0, revenueTotal: 0, outstanding: 0, unassignedOutstanding: 0 };
       const driftMinutes =
         shift.autoClosedAt && shift.autoCloseTime
           ? Math.round(
@@ -145,6 +150,7 @@ router.get("/", async (req, res) => {
         revenue: round2(agg.revenue),
         revenueTotal: round2(agg.revenueTotal),
         outstanding: round2(agg.outstanding),
+        unassignedOutstanding: round2(agg.unassignedOutstanding),
         driftMinutes,
       };
     });
