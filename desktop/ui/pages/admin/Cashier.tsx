@@ -13,7 +13,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import { getOrders, voidOrder, updateOrderPayment, listShifts, getCurrentShift, getShiftConfigs, getUnpaidOrderCount, markOrderUnpaidWithCustomer, assignOrderCustomer, unassignOrderCustomer, unmarkOrderAsUnpaid, printReceipt } from "@/lib/api"
+import { getOrders, voidOrder, updateOrderPayment, listShifts, getCurrentShift, getShiftConfigs, getUnpaidOrderCount, markOrderUnpaidWithCustomer, assignOrderCustomer, unassignOrderCustomer, unmarkOrderAsUnpaid, printReceipt, ApiError } from "@/lib/api"
 import { receiptFromOrder } from "@/lib/receipt"
 import { cn, formatElapsed, elapsedSeverity, ELAPSED_SEVERITY_CLASS, unpaidMarkedByLabel } from "@/lib/utils"
 import { PARTIAL_METHOD, isPartialMethod, formatPaymentMethod, validateSplit, allocateBatchSplit, type PaymentMethodValue } from "@/lib/payment"
@@ -1878,6 +1878,13 @@ function VoidView({ shiftType, operationDay }: { shiftType?: string; operationDa
     }
   }, [shiftType, operationDay])
 
+  // Auto-refresh on mount to ensure fresh data (handles post-DB-restore stale data)
+  useEffect(() => {
+    if (!isCashier) {
+      void refreshVoid({ silent: true })
+    }
+  }, [isCashier, refreshVoid])
+
   const loadMore = useCallback(async () => {
     if (!hasMore || loading) return
     try {
@@ -2011,6 +2018,11 @@ function VoidView({ shiftType, operationDay }: { shiftType?: string; operationDa
       setSelectedOrder(null)
       setVoidReason("")
     } catch (err) {
+      if (err instanceof ApiError && err.message === "Order is already voided") {
+        setOrders((prev) => prev.filter((o) => o.id !== selectedOrder?.id))
+        void refreshVoid({ silent: true })
+        return
+      }
       setError(err instanceof Error ? err.message : "Failed to void order")
     } finally {
       setVoiding(false)
@@ -2424,7 +2436,7 @@ function PaymentView({ shiftType, operationDay }: { shiftType?: string; operatio
     } finally {
       if (!silent) setLoading(false)
     }
-  }, [shiftType, operationDay, payCategory, orders])
+  }, [shiftType, operationDay])
 
   const loadMore = useCallback(async () => {
     if (!hasMore || loading) return
