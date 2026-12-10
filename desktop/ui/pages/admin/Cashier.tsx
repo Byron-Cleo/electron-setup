@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
-import { Eye, Ban, Receipt, XCircle, Wallet, ArrowRight, ArrowLeft, ArrowUp, Banknote, Landmark, Lock, Smartphone, Printer, Loader2, AlertTriangle } from "lucide-react"
+import { Eye, Ban, Receipt, XCircle, Wallet, ArrowRight, ArrowLeft, ArrowUp, Banknote, Landmark, Lock, Smartphone, Printer, Loader2, AlertTriangle, CheckCircle2 } from "lucide-react"
 import { Heading } from "@/components/ui/heading"
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
@@ -13,7 +13,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import { getOrders, voidOrder, updateOrderPayment, listShifts, getCurrentShift, getShiftConfigs, getUnpaidOrderCount, markOrderUnpaidWithCustomer, assignOrderCustomer, unassignOrderCustomer, unmarkOrderAsUnpaid, printReceipt, ApiError } from "@/lib/api"
+import { getOrders, getOrder, voidOrder, updateOrderPayment, listShifts, getCurrentShift, getShiftConfigs, getUnpaidOrderCount, markOrderUnpaidWithCustomer, assignOrderCustomer, unassignOrderCustomer, unmarkOrderAsUnpaid, printReceipt } from "@/lib/api"
 import { receiptFromOrder } from "@/lib/receipt"
 import { cn, formatElapsed, elapsedSeverity, ELAPSED_SEVERITY_CLASS, unpaidMarkedByLabel } from "@/lib/utils"
 import { PARTIAL_METHOD, isPartialMethod, formatPaymentMethod, validateSplit, allocateBatchSplit, type PaymentMethodValue } from "@/lib/payment"
@@ -380,6 +380,19 @@ function isPlainCashier(user: User | null): boolean {
   return !roles.includes("admin") && !roles.includes("manager")
 }
 
+// The Electron IPC layer rethrows the server message as a plain Error ("Error
+// invoking remote method ...: Order is already voided"), so the browser-only
+// `ApiError` instanceof check cannot be relied on. Match the message text.
+function isAlreadyVoidedError(error: unknown): boolean {
+  return error instanceof Error && /already voided/i.test(error.message)
+}
+
+// The backend refuses to void an order that belongs to a shift which is not
+// the active one (and an unshifted order while a shift is open).
+function isClosedShiftVoidError(error: unknown): boolean {
+  return error instanceof Error && /different shift|unshifted order/i.test(error.message)
+}
+
 function Cashier() {
   const [view, setView] = useState<CashierView>("dashboard")
   const [selectedstring, setSelectedstring] = useState<string | undefined>()
@@ -387,7 +400,7 @@ function Cashier() {
   const [selectedVoidstring, setSelectedVoidstring] = useState<string | undefined>()
   const [selectedOperationDay, setSelectedOperationDay] = useState<string | undefined>()
   const [currentstring, setCurrentstring] = useState<string | undefined>()
-  const [preloadOrders, setPreloadOrders] = useState<Order[]>([])
+  const [preloadOrders] = useState<Order[]>([])
   const [preloadShiftTypeById, setPreloadShiftTypeById] = useState<Map<string, string>>(new Map())
   const [preloadShiftOpDayById, setPreloadShiftOpDayById] = useState<Map<string, string>>(new Map())
   const [preloadLoading, setPreloadLoading] = useState(true)
@@ -417,27 +430,22 @@ function Cashier() {
 
   useLiveRefresh(["shift.opened", "shift.closed"], refreshCurrentShift)
 
-  // Uniform server-side preload: fetch current shift data on Cashier mount
+  // Uniform preload: fetch the shift map once on Cashier mount. Orders are
+  // loaded by each view on demand (lean, uncapped) so a 50-row preload can no
+  // longer cap the counts or the tables.
   useEffect(() => {
     let cancelled = false
     async function preloadCurrentShift() {
       setPreloadLoading(true)
       try {
-        const [result, shiftsData] = await Promise.all([
-          getOrders({ shiftId: currentstring, limit: 50, offset: 0 }),
-          listShifts()
-        ])
+        const shiftsData = await listShifts()
         if (cancelled) return
-        const allOrders = 'orders' in result ? result.orders : result
-
         const shiftTypeById = new Map(shiftsData.map((s) => [s.id, s.type]))
         const shiftOpDayById = new Map(shiftsData.map((s) => [s.id, s.operationDay.split("T")[0]]))
-
-        setPreloadOrders(allOrders)
         setPreloadShiftTypeById(shiftTypeById)
         setPreloadShiftOpDayById(shiftOpDayById)
       } catch (err) {
-        console.warn("Failed to preload current shift:", err)
+        console.warn("Failed to preload shifts:", err)
       } finally {
         if (!cancelled) setPreloadLoading(false)
       }
@@ -509,7 +517,7 @@ function DashboardView({ onNavigate }: { onNavigate: (v: CashierView, shiftType?
 
   const refreshCounts = useCallback(async () => {
     try {
-      const [result, shifts] = await Promise.all([getOrders({ limit: 10000 }), listShifts()])
+      const [result, shifts] = await Promise.all([getOrders({ limit: 10000, lean: true }), listShifts()])
       const orders = 'orders' in result ? result.orders : result
 
       const shiftTypeById = new Map(shifts.map((s) => [s.id, s.type]))
@@ -539,7 +547,7 @@ function DashboardView({ onNavigate }: { onNavigate: (v: CashierView, shiftType?
         if (preloadShiftTypeById.size > 0) {
           shiftTypeById = preloadShiftTypeById
           // Orders for counts + full shift list for the all-time outstanding debt
-          const [result, shifts] = await Promise.all([getOrders({ limit: 10000 }), listShifts()])
+          const [result, shifts] = await Promise.all([getOrders({ limit: 10000, lean: true }), listShifts()])
           const orders = 'orders' in result ? result.orders : result
 
           if (cancelled) return
@@ -558,7 +566,7 @@ function DashboardView({ onNavigate }: { onNavigate: (v: CashierView, shiftType?
           })
         } else {
           // Fallback: fetch both orders and shifts
-          const [result, shifts] = await Promise.all([getOrders({ limit: 10000 }), listShifts()])
+          const [result, shifts] = await Promise.all([getOrders({ limit: 10000, lean: true }), listShifts()])
           if (cancelled) return
           const orders = 'orders' in result ? result.orders : result
 
@@ -977,8 +985,6 @@ function OrdersEntryView({ onSelectShift, onBack, isCashier, currentstring }: { 
 }
 
 function OrdersView({ shiftType, operationDay }: { shiftType?: string; operationDay?: string }) {
-  const { orders: preloadOrders, shiftTypeById: preloadShiftTypeById, shiftOpDayById: preloadShiftOpDayById } = useCashierPreload()
-
   const [orders, setOrders] = useState<Order[]>([])
   const [shiftOpDayById, setShiftOpDayById] = useState<Map<string, string>>(new Map())
   const [loading, setLoading] = useState(true)
@@ -991,40 +997,18 @@ function OrdersView({ shiftType, operationDay }: { shiftType?: string; operation
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null)
   const [printingOrderId, setPrintingOrderId] = useState<string | null>(null)
   const [printNotice, setPrintNotice] = useState("")
-  const [loadedCount, setLoadedCount] = useState(0)
-  const [hasMore, setHasMore] = useState(true)
   const [currentPage, setCurrentPage] = useState(1)
-  const PAGE_SIZE = 20
-  const DISPLAY_PAGE_SIZE = 20
+  const DISPLAY_PAGE_SIZE = 15
   const user = useAuthStore((s) => s.user)
   const roleByUserId = useUserRoles()
   const nameByUserId = useUserNames()
+  const scopedDay = operationDay?.split("T")[0]
 
-  // Initialize from preload data when available
-  useEffect(() => {
-    if (preloadOrders.length > 0 && preloadShiftTypeById.size > 0 && preloadShiftOpDayById.size > 0) {
-      const scopedDay = operationDay?.split("T")[0]
-      const filteredOrders = shiftType
-        ? preloadOrders.filter(
-            (o) =>
-              o.shiftId &&
-              preloadShiftTypeById.get(o.shiftId) === shiftType &&
-              (!scopedDay || preloadShiftOpDayById.get(o.shiftId) === scopedDay)
-          )
-        : preloadOrders
-
-      setOrders(filteredOrders)
-      setShiftOpDayById(preloadShiftOpDayById)
-      setLoadedCount(filteredOrders.length)
-      setHasMore(preloadOrders.length >= PAGE_SIZE)
-      setLoading(false)
-    }
-  }, [preloadOrders, preloadShiftTypeById, preloadShiftOpDayById, shiftType, operationDay])
-
-  // A live-event refresh runs silently: the table keeps its rows on screen and
-  // the new order simply appears, instead of the view unmounting behind a
-  // "Loading orders..." flash while the cashier is mid-transaction.
-  const refreshOrders = useCallback(async (options?: { silent?: boolean }) => {
+  // Load every order in this view's scope once (lean — no line items) so the
+  // table paginates in memory: Previous/Next then spans all orders instead of
+  // making the cashier press "load more". Line items are fetched per-order
+  // only when a detail or reprint view needs them.
+  const loadOrders = useCallback(async (options?: { silent?: boolean }) => {
     const silent = options?.silent === true
     if (!silent) {
       setLoading(true)
@@ -1032,26 +1016,23 @@ function OrdersView({ shiftType, operationDay }: { shiftType?: string; operation
     }
     try {
       const [result, shiftsData] = await Promise.all([
-        getOrders({ shiftId: undefined, limit: PAGE_SIZE, offset: 0 }),
+        getOrders({ operationDay: scopedDay, lean: true }),
         listShifts()
       ])
       const allOrders = 'orders' in result ? result.orders : result
       const shiftTypeById = new Map(shiftsData.map((s) => [s.id, s.type]))
-      const shiftOpDayById = new Map(shiftsData.map((s) => [s.id, s.operationDay.split("T")[0]]))
-      const scopedDay = operationDay?.split("T")[0]
+      const shiftOpDayByIdMap = new Map(shiftsData.map((s) => [s.id, s.operationDay.split("T")[0]]))
       const filteredOrders = shiftType
         ? allOrders.filter(
             (o) =>
               o.shiftId &&
               shiftTypeById.get(o.shiftId) === shiftType &&
-              (!scopedDay || shiftOpDayById.get(o.shiftId) === scopedDay)
+              (!scopedDay || shiftOpDayByIdMap.get(o.shiftId) === scopedDay)
           )
         : allOrders
 
       setOrders(filteredOrders)
-      setShiftOpDayById(shiftOpDayById)
-      setLoadedCount(PAGE_SIZE)
-      setHasMore(allOrders.length === PAGE_SIZE)
+      setShiftOpDayById(shiftOpDayByIdMap)
     } catch (err) {
       // A failed background refresh keeps the last good rows on screen.
       if (!silent) setError(err instanceof Error ? err.message : "Failed to load orders")
@@ -1059,72 +1040,15 @@ function OrdersView({ shiftType, operationDay }: { shiftType?: string; operation
     } finally {
       if (!silent) setLoading(false)
     }
-  }, [shiftType, operationDay])
+  }, [shiftType, scopedDay])
 
-  const loadMore = useCallback(async () => {
-    if (!hasMore || loading) return
-    try {
-      const result = await getOrders({ shiftId: undefined, limit: PAGE_SIZE, offset: loadedCount })
-      const newOrders = 'orders' in result ? result.orders : result
-      if (newOrders.length === 0) {
-        setHasMore(false)
-        return
-      }
-      setOrders(prev => [...prev, ...newOrders])
-      setLoadedCount(prev => prev + PAGE_SIZE)
-      if (newOrders.length < PAGE_SIZE) setHasMore(false)
-    } catch (err) {
-      console.warn("Failed to load more orders:", err)
-    }
-  }, [loadedCount, loading, hasMore])
-
-  // Initial load - only if preload data not available
   useEffect(() => {
-    // If preload already provided data, skip this fetch
-    if (orders.length > 0 || (preloadOrders.length > 0 && preloadShiftTypeById.size > 0 && preloadShiftOpDayById.size > 0)) {
-      return
-    }
-    let cancelled = false
-    async function loadOrders() {
-      setLoading(true)
-      setError("")
-      try {
-        const [result, shiftsData] = await Promise.all([
-          getOrders({ limit: PAGE_SIZE, offset: 0 }),
-          listShifts()
-        ])
-        if (cancelled) return
-        const allOrders = 'orders' in result ? result.orders : result
-
-        const shiftTypeById = new Map(shiftsData.map((s) => [s.id, s.type]))
-        const shiftOpDayById = new Map(shiftsData.map((s) => [s.id, s.operationDay.split("T")[0]]))
-        const scopedDay = operationDay?.split("T")[0]
-        const filteredOrders = shiftType
-          ? allOrders.filter(
-              (o) =>
-                o.shiftId &&
-                shiftTypeById.get(o.shiftId) === shiftType &&
-                (!scopedDay || shiftOpDayById.get(o.shiftId) === scopedDay)
-            )
-          : allOrders
-
-        setOrders(filteredOrders)
-        setShiftOpDayById(shiftOpDayById)
-        setLoadedCount(PAGE_SIZE)
-        setHasMore(allOrders.length === PAGE_SIZE)
-      } catch (err) {
-        if (!cancelled) setError(err instanceof Error ? err.message : "Failed to load orders")
-      } finally {
-        if (!cancelled) setLoading(false)
-      }
-    }
-    loadOrders()
-    return () => { cancelled = true }
-  }, [shiftType, operationDay, preloadOrders, preloadShiftTypeById, preloadShiftOpDayById, orders.length])
+    void loadOrders()
+  }, [loadOrders])
 
   useLiveRefresh(
     ["order.created", "order.paid", "order.voided", "order.unpaid-ack", "order.unpaid-ack-undo", "order.customer-assigned", "order.customer-unassigned"],
-    () => { void refreshOrders({ silent: true }) }
+    () => { void loadOrders({ silent: true }) }
   )
 
   const batchTotals = useMemo(() => {
@@ -1230,7 +1154,7 @@ function OrdersView({ shiftType, operationDay }: { shiftType?: string; operation
     try {
       await assignOrderCustomer(pickerOrder.id, customerId, user.id)
       setPickerOrder(null)
-      await refreshOrders({ silent: true })
+      await loadOrders({ silent: true })
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to assign customer")
     } finally {
@@ -1243,7 +1167,7 @@ function OrdersView({ shiftType, operationDay }: { shiftType?: string; operation
     setError("")
     try {
       await unassignOrderCustomer(order.id)
-      await refreshOrders({ silent: true })
+      await loadOrders({ silent: true })
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to remove customer")
     } finally {
@@ -1258,7 +1182,7 @@ function OrdersView({ shiftType, operationDay }: { shiftType?: string; operation
     setError("")
     try {
       await unmarkOrderAsUnpaid(order.id)
-      await refreshOrders({ silent: true })
+      await loadOrders({ silent: true })
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to undo mark unpaid")
     } finally {
@@ -1270,17 +1194,31 @@ function OrdersView({ shiftType, operationDay }: { shiftType?: string; operation
   // a REPRINT COPY stamp. Best-effort like the waiter flow — a missing or
   // offline printer reports back instead of blocking, and failures never touch
   // `error` (a non-empty error hides the whole table).
+  // List rows are lean; open the dialog immediately, then swap in the full
+  // order (with line items) once it arrives.
+  async function openDetail(order: Order) {
+    setDetailOrder(order)
+    if (order.OrderItem) return
+    try {
+      const full = await getOrder(order.id)
+      setDetailOrder((current) => (current?.id === full.id ? full : current))
+    } catch {
+      /* keep the lean row if hydration fails */
+    }
+  }
+
   async function handlePrintReceipt(order: Order) {
     if (printingOrderId) return
     setPrintingOrderId(order.id)
     setPrintNotice("")
     try {
+      const full = order.OrderItem ? order : await getOrder(order.id)
       const replacesOrderNumber =
-        order.voidedOrder?.orderNumber ??
-        (order.voidedOrderId
-          ? orders.find((o) => o.id === order.voidedOrderId)?.orderNumber
+        full.voidedOrder?.orderNumber ??
+        (full.voidedOrderId
+          ? orders.find((o) => o.id === full.voidedOrderId)?.orderNumber
           : undefined)
-      const receipt = receiptFromOrder(order, { isReprint: true, replacesOrderNumber })
+      const receipt = receiptFromOrder(full, { isReprint: true, replacesOrderNumber })
       const result = await printReceipt(receipt)
       if (result.skipped) {
         setPrintNotice(`Not printed: ${result.reason ?? "no connected printer"}`)
@@ -1420,7 +1358,7 @@ function OrdersView({ shiftType, operationDay }: { shiftType?: string; operation
               >
                 Undo Mark
               </Button>
-              <Button variant="outline" size="sm" onClick={() => setDetailOrder(order)}>
+              <Button variant="outline" size="sm" onClick={() => void openDetail(order)}>
                 <Eye />
               </Button>
               {!shiftType && (
@@ -1440,7 +1378,7 @@ function OrdersView({ shiftType, operationDay }: { shiftType?: string; operation
         }
         return (
           <div className="flex items-center justify-center gap-1.5">
-            <Button variant="outline" size="sm" onClick={() => setDetailOrder(order)}>
+            <Button variant="outline" size="sm" onClick={() => void openDetail(order)}>
               <Eye />
               Details
             </Button>
@@ -1539,17 +1477,7 @@ function OrdersView({ shiftType, operationDay }: { shiftType?: string; operation
                     />
                   )}
                 </div>
-                {hasMore && (
-                  <Button
-                    variant="default"
-                    size="sm"
-                    onClick={loadMore}
-                    disabled={loading}
-                    className="whitespace-nowrap bg-orange-500 text-white hover:bg-orange-600 disabled:bg-orange-300"
-                  >
-                    {loading ? "Loading..." : loadedCount >= 100 ? "Load next 20 (past 100)..." : `Load next 20 of 100...`}
-                  </Button>
-                )}
+
               </div>
             }
             pagination={{
@@ -1607,7 +1535,7 @@ function OrdersView({ shiftType, operationDay }: { shiftType?: string; operation
               </div>
 
               <div className="space-y-2">
-                {detailOrder.OrderItem.map((item) => {
+                {(detailOrder.OrderItem ?? []).map((item) => {
                   const starch = item.Starch
                   const vegetable = item.Vegetable
                   const unitPrice = Number(item.price)
@@ -1799,10 +1727,104 @@ function VoidEntryView({ onSelectShift, onBack, isCashier, currentstring }: { on
   )
 }
 
+type VoidFeedbackKind = "success" | "already" | "closed-shift" | "error"
+
+interface VoidFeedback {
+  kind: VoidFeedbackKind
+  orderNumber?: number
+  message?: string
+}
+
+const VOID_FEEDBACK_STYLES: Record<VoidFeedbackKind, {
+  content: string
+  iconWrap: string
+  icon: string
+  title: string
+  desc: string
+  button: string
+}> = {
+  success: {
+    content: "border-green-300 bg-green-50",
+    iconWrap: "bg-green-100",
+    icon: "text-green-600",
+    title: "text-green-700",
+    desc: "text-green-700/90",
+    button: "bg-green-600 text-white hover:bg-green-700",
+  },
+  already: {
+    content: "border-amber-300 bg-amber-50",
+    iconWrap: "bg-amber-100",
+    icon: "text-amber-600",
+    title: "text-amber-700",
+    desc: "text-amber-700/90",
+    button: "bg-amber-600 text-white hover:bg-amber-700",
+  },
+  "closed-shift": {
+    content: "border-amber-300 bg-amber-50",
+    iconWrap: "bg-amber-100",
+    icon: "text-amber-600",
+    title: "text-amber-700",
+    desc: "text-amber-700/90",
+    button: "bg-amber-600 text-white hover:bg-amber-700",
+  },
+  error: {
+    content: "border-red-300 bg-red-50",
+    iconWrap: "bg-red-100",
+    icon: "text-red-600",
+    title: "text-red-700",
+    desc: "text-red-700/90",
+    button: "bg-red-600 text-white hover:bg-red-700",
+  },
+}
+
+function VoidFeedbackDialog({ feedback, onClose }: { feedback: VoidFeedback | null; onClose: () => void }) {
+  const kind = feedback?.kind ?? "success"
+  const styles = VOID_FEEDBACK_STYLES[kind]
+  const title =
+    kind === "success" ? "Order Voided"
+      : kind === "already" ? "Order Already Voided"
+        : kind === "closed-shift" ? "Closed Shift — Void Not Allowed"
+          : "Void Failed"
+  const description =
+    kind === "success" ? `Order #${feedback?.orderNumber} was successfully voided.`
+      : kind === "already" ? `Order #${feedback?.orderNumber} was already voided and has been removed from the list of voidable orders.`
+        : kind === "closed-shift"
+          ? `Order #${feedback?.orderNumber} does not belong to the active shift, so it cannot be voided here.`
+          : feedback?.message ?? "The order could not be voided."
+
+  return (
+    <Dialog open={feedback !== null} onOpenChange={(open) => { if (!open) onClose() }}>
+      <DialogContent className={cn("sm:max-w-md", styles.content)}>
+        <DialogHeader className="items-center text-center sm:text-center">
+          <div className={cn("mx-auto mb-2 flex h-12 w-12 items-center justify-center rounded-full", styles.iconWrap)}>
+            {kind === "success"
+              ? <CheckCircle2 className={cn("h-6 w-6", styles.icon)} />
+              : <AlertTriangle className={cn("h-6 w-6", styles.icon)} />}
+          </div>
+          <DialogTitle className={cn("w-full text-center", styles.title)}>{title}</DialogTitle>
+          <DialogDescription className={cn("w-full text-center", styles.desc)}>{description}</DialogDescription>
+        </DialogHeader>
+        {kind === "closed-shift" && (
+          <div className="rounded-lg border border-amber-200 bg-white/70 p-3 text-left text-xs text-amber-800">
+            <p className="font-semibold">Next steps for the manager:</p>
+            <ol className="mt-1 list-decimal space-y-1 pl-4">
+              <li>Wait for the current shift to close. This order will then be marked as <strong>System Marked</strong> (unpaid).</li>
+              <li>Open <strong>Cashier → Customer Debts</strong> and select the shift and date.</li>
+              <li>Open the <strong>System Marked</strong> waiter list, then void the order from there.</li>
+            </ol>
+          </div>
+        )}
+        <DialogFooter className="sm:justify-center">
+          <Button className={styles.button} onClick={onClose}>OK</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 function VoidView({ shiftType, operationDay }: { shiftType?: string; operationDay?: string }) {
   const user = useAuthStore((s) => s.user)
   const isCashier = isPlainCashier(user)
-  const { orders: preloadOrders, shiftTypeById: preloadShiftTypeById, shiftOpDayById: preloadShiftOpDayById } = useCashierPreload()
 
   const [orders, setOrders] = useState<Order[]>([])
   const [shiftOpDayById, setShiftOpDayById] = useState<Map<string, string>>(new Map())
@@ -1813,50 +1835,26 @@ function VoidView({ shiftType, operationDay }: { shiftType?: string; operationDa
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null)
   const [voidReason, setVoidReason] = useState("")
   const [voiding, setVoiding] = useState(false)
-  const [loadedCount, setLoadedCount] = useState(0)
-  const [hasMore, setHasMore] = useState(true)
+  const [voidFeedback, setVoidFeedback] = useState<VoidFeedback | null>(null)
   const [currentPage, setCurrentPage] = useState(1)
-  const PAGE_SIZE = 20
-  const DISPLAY_PAGE_SIZE = 20
+  const DISPLAY_PAGE_SIZE = 15
+  const scopedDay = operationDay?.split("T")[0]
 
-  // Initialize from preload data when available
-  useEffect(() => {
-    if (preloadOrders.length > 0 && preloadShiftTypeById.size > 0 && preloadShiftOpDayById.size > 0) {
-      const scopedDay = operationDay?.split("T")[0]
-      const voidableOrders = preloadOrders.filter((o) => !o.isPaid && !o.isVoid)
-      const filteredOrders = shiftType
-        ? voidableOrders.filter(
-            (o) =>
-              o.shiftId &&
-              preloadShiftTypeById.get(o.shiftId) === shiftType &&
-              (!scopedDay || preloadShiftOpDayById.get(o.shiftId) === scopedDay)
-          )
-        : voidableOrders
-
-      setOrders(filteredOrders)
-      setShiftOpDayById(preloadShiftOpDayById)
-      setLoadedCount(filteredOrders.length)
-      setHasMore(preloadOrders.length >= PAGE_SIZE)
-      setLoading(false)
-    }
-  }, [preloadOrders, preloadShiftTypeById, preloadShiftOpDayById, shiftType, operationDay])
-
-  // Silent on live events so a new order never blanks the voidable list the
-  // cashier is working through.
-  const refreshVoid = useCallback(async (options?: { silent?: boolean }) => {
+  // Load all voidable orders for the scope once (lean), then paginate in
+  // memory. Silent on live events so a new order never blanks the list the
+  // manager is working through.
+  const loadVoid = useCallback(async (options?: { silent?: boolean }) => {
     const silent = options?.silent === true
     if (!silent) setLoading(true)
     try {
       const [result, shiftsData] = await Promise.all([
-        getOrders({ limit: PAGE_SIZE, offset: 0 }),
+        getOrders({ operationDay: scopedDay, lean: true, unpaidOnly: true }),
         listShifts()
       ])
       const allOrders = 'orders' in result ? result.orders : result
-
       const shiftTypeById = new Map(shiftsData.map((s) => [s.id, s.type]))
       const shiftOpDayByIdMap = new Map(shiftsData.map((s) => [s.id, s.operationDay.split("T")[0]]))
       const voidableOrders = allOrders.filter((o) => !o.isPaid && !o.isVoid)
-      const scopedDay = operationDay?.split("T")[0]
       const filteredOrders = shiftType
         ? voidableOrders.filter(
             (o) =>
@@ -1868,96 +1866,31 @@ function VoidView({ shiftType, operationDay }: { shiftType?: string; operationDa
 
       setOrders(filteredOrders)
       setShiftOpDayById(shiftOpDayByIdMap)
-      setLoadedCount(PAGE_SIZE)
-      setHasMore(allOrders.length === PAGE_SIZE)
     } catch (err) {
       if (!silent) setError(err instanceof Error ? err.message : "Failed to load orders")
       else console.warn("Silent void-list refresh failed:", err)
     } finally {
       if (!silent) setLoading(false)
     }
-  }, [shiftType, operationDay])
+  }, [shiftType, scopedDay])
 
-  // Auto-refresh on mount to ensure fresh data (handles post-DB-restore stale data)
-  useEffect(() => {
-    if (!isCashier) {
-      void refreshVoid({ silent: true })
-    }
-  }, [isCashier, refreshVoid])
-
-  const loadMore = useCallback(async () => {
-    if (!hasMore || loading) return
-    try {
-      const result = await getOrders({ limit: PAGE_SIZE, offset: loadedCount })
-      const newOrders = 'orders' in result ? result.orders : result
-      if (newOrders.length === 0) {
-        setHasMore(false)
-        return
-      }
-      setOrders(prev => [...prev, ...newOrders])
-      setLoadedCount(prev => prev + PAGE_SIZE)
-      if (newOrders.length < PAGE_SIZE) setHasMore(false)
-    } catch (err) {
-      console.warn("Failed to load more orders:", err)
-    }
-  }, [loadedCount, loading, hasMore])
-
-  // Initial load - only if preload data not available
   useEffect(() => {
     if (isCashier) return
-    // If preload already provided data, skip this fetch
-    if (orders.length > 0 || (preloadOrders.length > 0 && preloadShiftTypeById.size > 0 && preloadShiftOpDayById.size > 0)) {
-      return
-    }
-    let cancelled = false
-    async function loadOrders() {
-      setLoading(true)
-      try {
-        const [result, shiftsData] = await Promise.all([
-          getOrders({ limit: PAGE_SIZE, offset: 0 }),
-          listShifts()
-        ])
-        if (cancelled) return
-        const allOrders = 'orders' in result ? result.orders : result
-
-        const shiftTypeById = new Map(shiftsData.map((s) => [s.id, s.type]))
-        const shiftOpDayByIdMap = new Map(shiftsData.map((s) => [s.id, s.operationDay.split("T")[0]]))
-        const voidableOrders = allOrders.filter((o) => !o.isPaid && !o.isVoid)
-        const scopedDay = operationDay?.split("T")[0]
-        const filteredOrders = shiftType
-          ? voidableOrders.filter(
-              (o) =>
-                o.shiftId &&
-                shiftTypeById.get(o.shiftId) === shiftType &&
-                (!scopedDay || shiftOpDayByIdMap.get(o.shiftId) === scopedDay)
-            )
-          : voidableOrders
-
-        setOrders(filteredOrders)
-        setShiftOpDayById(shiftOpDayByIdMap)
-        setLoadedCount(PAGE_SIZE)
-        setHasMore(allOrders.length === PAGE_SIZE)
-      } catch (err) {
-        if (!cancelled) setError(err instanceof Error ? err.message : "Failed to load orders")
-      } finally {
-        if (!cancelled) setLoading(false)
-      }
-    }
-    loadOrders()
-    return () => { cancelled = true }
-  }, [isCashier, shiftType, operationDay, preloadOrders, preloadShiftTypeById, preloadShiftOpDayById, orders.length])
+    void loadVoid()
+  }, [isCashier, loadVoid])
 
   useLiveRefresh(
     ["order.created", "order.paid", "order.voided", "order.unpaid-ack", "order.unpaid-ack-undo", "order.customer-assigned", "order.customer-unassigned"],
-    isCashier ? () => {} : () => { void refreshVoid({ silent: true }) }
+    isCashier ? () => {} : () => { void loadVoid({ silent: true }) }
   )
 
-  const { matches: searchMatches } = useOrderNumberSearch(searchInput)
+  const { matches: searchMatches } = useOrderNumberSearch(searchInput, 300, { unpaidOnly: true })
   const searchMatchIds = useMemo(() => new Set(searchMatches.map((o) => o.id)), [searchMatches])
   const { matches: dateMatches } = useOrderDateFilter(selectedDate, shiftType)
   const dateMatchIds = useMemo(() => new Set(dateMatches.map((o) => o.id)), [dateMatches])
   const searchableOrders = useMemo(
-    () => mergeOrderLists(mergeOrderMatches(orders, searchMatches), dateMatches),
+    () => mergeOrderLists(mergeOrderMatches(orders, searchMatches), dateMatches)
+      .filter((o) => !o.isPaid && !o.isVoid),
     [orders, searchMatches, dateMatches]
   )
 
@@ -2009,21 +1942,49 @@ function VoidView({ shiftType, operationDay }: { shiftType?: string; operationDa
   )
 }
 
+  // List rows are lean; show the dialog immediately, then load line items.
+  async function openVoid(order: Order) {
+    setSelectedOrder(order)
+    if (order.OrderItem) return
+    try {
+      const full = await getOrder(order.id)
+      setSelectedOrder((current) => (current?.id === full.id ? full : current))
+    } catch {
+      /* keep the lean row if hydration fails */
+    }
+  }
+
   async function handleVoidOrder() {
     if (!selectedOrder || !user) return
+    const orderId = selectedOrder.id
+    const orderNumber = selectedOrder.orderNumber
     setVoiding(true)
     try {
-      await voidOrder(selectedOrder.id, user.id, voidReason || undefined)
-      setOrders((prev) => prev.filter((o) => o.id !== selectedOrder.id))
+      await voidOrder(orderId, user.id, voidReason || undefined)
+      // Drop the row locally and clear the search so a server-side search hit
+      // (which still holds the pre-void snapshot) cannot merge it back in.
+      setOrders((prev) => prev.filter((o) => o.id !== orderId))
       setSelectedOrder(null)
       setVoidReason("")
+      setSearchInput("")
+      setVoidFeedback({ kind: "success", orderNumber })
     } catch (err) {
-      if (err instanceof ApiError && err.message === "Order is already voided") {
-        setOrders((prev) => prev.filter((o) => o.id !== selectedOrder?.id))
-        void refreshVoid({ silent: true })
-        return
+      setSelectedOrder(null)
+      setVoidReason("")
+      if (isAlreadyVoidedError(err)) {
+        setOrders((prev) => prev.filter((o) => o.id !== orderId))
+        setSearchInput("")
+        void loadVoid({ silent: true })
+        setVoidFeedback({ kind: "already", orderNumber })
+      } else if (isClosedShiftVoidError(err)) {
+        setVoidFeedback({ kind: "closed-shift", orderNumber })
+      } else {
+        setVoidFeedback({
+          kind: "error",
+          orderNumber,
+          message: err instanceof Error ? err.message : "Failed to void order",
+        })
       }
-      setError(err instanceof Error ? err.message : "Failed to void order")
     } finally {
       setVoiding(false)
     }
@@ -2056,7 +2017,7 @@ function VoidView({ shiftType, operationDay }: { shiftType?: string; operationDa
             <Button
               variant="destructive"
               size="sm"
-              onClick={() => setSelectedOrder(order)}
+              onClick={() => void openVoid(order)}
             >
               <Ban />
               Void
@@ -2117,17 +2078,7 @@ function VoidView({ shiftType, operationDay }: { shiftType?: string; operationDa
                     />
                   )}
                 </div>
-                {hasMore && (
-                  <Button
-                    variant="default"
-                    size="sm"
-                    onClick={loadMore}
-                    disabled={loading}
-                    className="whitespace-nowrap bg-orange-500 text-white hover:bg-orange-600 disabled:bg-orange-300"
-                  >
-                    {loading ? "Loading..." : loadedCount >= 100 ? "Load next 20 (past 100)..." : `Load next 20 of 100...`}
-                  </Button>
-                )}
+
               </div>
             }
             pagination={{
@@ -2149,7 +2100,7 @@ function VoidView({ shiftType, operationDay }: { shiftType?: string; operationDa
           orderNumber: selectedOrder.orderNumber,
           waiterName: selectedOrder.User?.name ?? "—",
           totalPrice: Number(selectedOrder.totalPrice),
-          items: selectedOrder.OrderItem.map((item) => {
+          items: (selectedOrder.OrderItem ?? []).map((item) => {
             const accomp = [item.Starch?.name, item.Vegetable?.name].filter(Boolean).join(", ")
             return {
               key: `${item.orderId}-${item.menuId}-${item.starchId ?? ""}-${item.vegetableId ?? ""}`,
@@ -2165,6 +2116,8 @@ function VoidView({ shiftType, operationDay }: { shiftType?: string; operationDa
         onConfirm={handleVoidOrder}
         processing={voiding}
       />
+
+      <VoidFeedbackDialog feedback={voidFeedback} onClose={() => setVoidFeedback(null)} />
     </div>
   )
 }
@@ -2323,10 +2276,9 @@ function PaymentEntryView({ onSelectShift, onBack, isCashier, currentstring }: {
 }
 
 function PaymentView({ shiftType, operationDay }: { shiftType?: string; operationDay?: string }) {
-  const { orders: preloadOrders, shiftTypeById: preloadShiftTypeById, shiftOpDayById: preloadShiftOpDayById } = useCashierPreload()
-
   const [orders, setOrders] = useState<Order[]>([])
   const [shiftOpDayById, setShiftOpDayById] = useState<Map<string, string>>(new Map())
+  const [shiftTypeById, setShiftTypeById] = useState<Map<string, string>>(new Map())
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState("")
   const [wizardOpen, setWizardOpen] = useState(false)
@@ -2346,6 +2298,9 @@ function PaymentView({ shiftType, operationDay }: { shiftType?: string; operatio
   const [batchMpesaTotal, setBatchMpesaTotal] = useState("")
   const [batchCashTotal, setBatchCashTotal] = useState("")
   const [payCategory, setPayCategory] = useState<"NEW" | "MARKED">("NEW")
+  // Inside the Marked Unpaid tab: split by who acknowledged the debt — a user
+  // (cashier/manager) during service, or the scheduler at shift close.
+  const [markedSource, setMarkedSource] = useState<"CASHIER" | "SYSTEM">("CASHIER")
   const [unpaidPickerOrder, setUnpaidPickerOrder] = useState<Order | null>(null)
   const [markingUnpaidId, setMarkingUnpaidId] = useState<string | null>(null)
   // Orders view exposes assign/remove/undo on its marked-unpaid rows; Payment
@@ -2356,48 +2311,33 @@ function PaymentView({ shiftType, operationDay }: { shiftType?: string; operatio
   // row — surfaced as a jump button instead of a forced scroll.
   const [newOrderCount, setNewOrderCount] = useState(0)
   const tableBodyRef = useRef<HTMLDivElement | null>(null)
-  const [loadedCount, setLoadedCount] = useState(0)
-  const [hasMore, setHasMore] = useState(true)
-  const PAGE_SIZE = 50
   const user = useAuthStore((s) => s.user)
   const roleByUserId = useUserRoles()
   const nameByUserId = useUserNames()
+  // Refs keep loadPayment stable (no `orders` dep → no reload loop) while still
+  // letting the arrival counter diff against the rows currently on screen.
+  const ordersRef = useRef<Order[]>([])
+  const payCategoryRef = useRef(payCategory)
+  const markedSourceRef = useRef(markedSource)
+  useEffect(() => { ordersRef.current = orders }, [orders])
+  useEffect(() => { payCategoryRef.current = payCategory }, [payCategory])
+  useEffect(() => { markedSourceRef.current = markedSource }, [markedSource])
 
-  // Initialize from preload data when available
-  useEffect(() => {
-    if (preloadOrders.length > 0 && preloadShiftTypeById.size > 0 && preloadShiftOpDayById.size > 0) {
-      const scopedDay = operationDay?.split("T")[0]
-      const unpaidOrders = preloadOrders.filter((o) => !o.isPaid && !o.isVoid)
-      const filteredOrders = shiftType
-        ? unpaidOrders.filter(
-            (o) =>
-              o.shiftId &&
-              preloadShiftTypeById.get(o.shiftId) === shiftType &&
-              (!scopedDay || preloadShiftOpDayById.get(o.shiftId) === scopedDay)
-          )
-        : unpaidOrders
-
-      setOrders(filteredOrders)
-      setShiftOpDayById(preloadShiftOpDayById)
-      setLoadedCount(filteredOrders.length)
-      setHasMore(preloadOrders.length >= PAGE_SIZE)
-      setLoading(false)
-    }
-  }, [preloadOrders, preloadShiftTypeById, preloadShiftOpDayById, shiftType, operationDay])
-
-  // Silent on live events: a waiter placing an order adds a row to the table
-  // in place, with no unmount, no "Loading orders..." flash, and no
+  // Load every unpaid order for the scope once (lean), then paginate in
+  // memory. Silent on live events: a waiter placing an order adds a row to the
+  // table in place, with no unmount, no "Loading orders..." flash, and no
   // interruption to a payment dialog the cashier already has open.
   // Returns how many rows newly appeared in the category the cashier is
   // looking at, so a caller can tell a genuinely new order from a row that
   // was already listed (an order for another shift, or one that belongs to
   // the other category, must not count).
-  const refreshPayment = useCallback(async (options?: { silent?: boolean }): Promise<number> => {
+  const loadPayment = useCallback(async (options?: { silent?: boolean }): Promise<number> => {
     const silent = options?.silent === true
     if (!silent) setLoading(true)
     try {
+      const scopedDay = operationDay?.split("T")[0]
       const [result, shiftsData] = await Promise.all([
-        getOrders({ limit: 50, offset: 0 }),
+        getOrders({ operationDay: scopedDay, lean: true, unpaidOnly: true }),
         listShifts()
       ])
       const allOrders = 'orders' in result ? result.orders : result
@@ -2405,7 +2345,6 @@ function PaymentView({ shiftType, operationDay }: { shiftType?: string; operatio
       const shiftTypeById = new Map(shiftsData.map((s) => [s.id, s.type]))
       const shiftOpDayByIdMap = new Map(shiftsData.map((s) => [s.id, s.operationDay.split("T")[0]]))
       const unpaidOrders = allOrders.filter((o) => !o.isPaid && !o.isVoid)
-      const scopedDay = operationDay?.split("T")[0]
       const filteredOrders = shiftType
         ? unpaidOrders.filter(
             (o) =>
@@ -2418,16 +2357,15 @@ function PaymentView({ shiftType, operationDay }: { shiftType?: string; operatio
       // Rows the cashier can actually see in the active category, before and
       // after the refresh — the difference is what genuinely arrived.
       const inCategory = (rows: Order[]) =>
-        payCategory === "NEW"
+        payCategoryRef.current === "NEW"
           ? rows.filter((o) => !o.unpaidAcknowledged)
           : rows.filter((o) => o.unpaidAcknowledged)
-      const visibleBefore = new Set(inCategory(orders).map((o) => o.id))
+      const visibleBefore = new Set(inCategory(ordersRef.current).map((o) => o.id))
       const added = inCategory(filteredOrders).filter((o) => !visibleBefore.has(o.id)).length
 
       setOrders(filteredOrders)
       setShiftOpDayById(shiftOpDayByIdMap)
-      setLoadedCount(PAGE_SIZE)
-      setHasMore(allOrders.length === PAGE_SIZE)
+      setShiftTypeById(shiftTypeById)
       return added
     } catch (err) {
       if (!silent) setError(err instanceof Error ? err.message : "Failed to load orders")
@@ -2438,90 +2376,76 @@ function PaymentView({ shiftType, operationDay }: { shiftType?: string; operatio
     }
   }, [shiftType, operationDay])
 
-  const loadMore = useCallback(async () => {
-    if (!hasMore || loading) return
-    try {
-      const result = await getOrders({ limit: PAGE_SIZE, offset: loadedCount })
-      const newOrders = 'orders' in result ? result.orders : result
-      if (newOrders.length === 0) {
-        setHasMore(false)
-        return
-      }
-      setOrders(prev => [...prev, ...newOrders])
-      setLoadedCount(prev => prev + PAGE_SIZE)
-      if (newOrders.length < PAGE_SIZE) setHasMore(false)
-    } catch (err) {
-      console.warn("Failed to load more orders:", err)
-    }
-  }, [loadedCount, loading, hasMore])
-
-  // Initial load - only if preload data not available
+  // Full reload whenever the scope changes (tab/shift/day); live events use the
+  // silent refresh inside useLiveRefresh below.
   useEffect(() => {
-    // If preload already provided data, skip this fetch
-    if (orders.length > 0 || (preloadOrders.length > 0 && preloadShiftTypeById.size > 0 && preloadShiftOpDayById.size > 0)) {
-      return
-    }
-    let cancelled = false
-    async function loadOrders() {
-      setLoading(true)
-      try {
-        const [result, shiftsData] = await Promise.all([
-          getOrders({ limit: 50, offset: 0 }),
-          listShifts()
-        ])
-        if (cancelled) return
-        const allOrders = 'orders' in result ? result.orders : result
-
-        const shiftTypeById = new Map(shiftsData.map((s) => [s.id, s.type]))
-        const shiftOpDayByIdMap = new Map(shiftsData.map((s) => [s.id, s.operationDay.split("T")[0]]))
-        const unpaidOrders = allOrders.filter((o) => !o.isPaid && !o.isVoid)
-        const scopedDay = operationDay?.split("T")[0]
-        const filteredOrders = shiftType
-          ? unpaidOrders.filter(
-              (o) =>
-                o.shiftId &&
-                shiftTypeById.get(o.shiftId) === shiftType &&
-                (!scopedDay || shiftOpDayByIdMap.get(o.shiftId) === scopedDay)
-            )
-          : unpaidOrders
-
-        setOrders(filteredOrders)
-        setShiftOpDayById(shiftOpDayByIdMap)
-        setLoadedCount(50)
-        setHasMore(allOrders.length === 50)
-      } catch (err) {
-        if (!cancelled) setError(err instanceof Error ? err.message : "Failed to load orders")
-      } finally {
-        if (!cancelled) setLoading(false)
-      }
-    }
-    loadOrders()
-    return () => { cancelled = true }
-  }, [shiftType, operationDay, preloadOrders, preloadShiftTypeById, preloadShiftOpDayById, orders.length])
+    void loadPayment()
+  }, [loadPayment])
 
   // New orders sort newest-first, so a fresh order lands on row 1. When the
-  // cashier has scrolled down inside the 30-row list they would not see it —
+  // cashier has scrolled down inside the list they would not see it —
   // and auto-scrolling would re-create the very interruption we removed. So we
   // count arrivals instead and offer a "N new orders" button to jump to them.
+  // A brand-new order only needs the one row: fetch it and prepend, instead of
+  // re-querying the whole list on every arrival. All other events change rows
+  // already on screen (paid/voided/ack/customer), so they do a scoped refetch.
   useLiveRefresh(
     ["order.created", "order.paid", "order.voided", "order.unpaid-ack", "order.unpaid-ack-undo", "order.customer-assigned", "order.customer-unassigned"],
     (event) => {
-      void refreshPayment({ silent: true }).then((added) => {
-        if (event.type !== "order.created" || added === 0) return
-        const body = tableBodyRef.current
-        if (!body || body.scrollTop <= 0) {
-          // The newest row is already in view — nothing to announce.
-          setNewOrderCount(0)
-          return
-        }
-        setNewOrderCount((n) => n + added)
-      })
+      if (event.type === "order.created" && event.orderId) {
+        void prependNewOrder(event.orderId)
+        return
+      }
+      void loadPayment({ silent: true })
     }
   )
+
+  async function prependNewOrder(orderId: string) {
+    try {
+      const full = await getOrder(orderId)
+      if (full.isPaid || full.isVoid) return
+      const scopedDay = operationDay?.split("T")[0]
+      const belongsToScope =
+        (!shiftType || (full.shiftId ? shiftTypeById.get(full.shiftId) === shiftType : false)) &&
+        (!scopedDay || (full.shiftId ? shiftOpDayById.get(full.shiftId) === scopedDay : false))
+      if (!belongsToScope) return
+      const inThisCategory =
+        payCategoryRef.current === "NEW"
+          ? !full.unpaidAcknowledged
+          : full.unpaidAcknowledged &&
+            (markedSourceRef.current === "CASHIER"
+              ? full.unpaidAcknowledgedById != null
+              : full.unpaidAcknowledgedById == null)
+      if (!inThisCategory) return
+      if (ordersRef.current.some((o) => o.id === full.id)) return
+      setOrders((prev) => (prev.some((o) => o.id === full.id) ? prev : [full, ...prev]))
+      const body = tableBodyRef.current
+      if (body && body.scrollTop > 0) setNewOrderCount((n) => n + 1)
+      else setNewOrderCount(0)
+    } catch {
+      /* fall back to a scoped refresh if the single-row fetch fails */
+      void loadPayment({ silent: true })
+    }
+  }
 
   function scrollToNewestOrders() {
     tableBodyRef.current?.scrollTo({ top: 0, behavior: "smooth" })
     setNewOrderCount(0)
+  }
+
+  // List rows are lean; open the dialog immediately, then load line items.
+  async function openPay(order: Order) {
+    setPayOrder(order)
+    setPayMethod(null)
+    setPayMpesaAmount("")
+    setPayCashAmount("")
+    if (order.OrderItem) return
+    try {
+      const full = await getOrder(order.id)
+      setPayOrder((current) => (current?.id === full.id ? full : current))
+    } catch {
+      /* keep the lean row if hydration fails */
+    }
   }
 
   // Scrolling back to the top means the newest rows are visible again, so the
@@ -2550,7 +2474,15 @@ function PaymentView({ shiftType, operationDay }: { shiftType?: string; operatio
     if (payCategory === "NEW") {
       source = source.filter((o) => !o.unpaidAcknowledged)
     } else if (payCategory === "MARKED") {
-      source = source.filter((o) => o.unpaidAcknowledged)
+      // Two origins of a parked debt: a human acknowledged it (cashier marking
+      // the order unpaid + attaching a customer) or the scheduler auto-marked it
+      // at shift close when the cashier never settled it.
+      source = source.filter((o) =>
+        o.unpaidAcknowledged &&
+        (markedSource === "CASHIER"
+          ? o.unpaidAcknowledgedById != null
+          : o.unpaidAcknowledgedById == null)
+      )
     }
     if (orderSearch) {
       const q = orderSearch.toLowerCase()
@@ -2567,12 +2499,28 @@ function PaymentView({ shiftType, operationDay }: { shiftType?: string; operatio
     }
     source.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
     return source
-  }, [searchableOrders, orderSearch, selectedDate, payCategory, shiftType, shiftOpDayById, orderSearchMatchIds, dateMatchIds])
+  }, [searchableOrders, orderSearch, selectedDate, payCategory, markedSource, shiftType, shiftOpDayById, orderSearchMatchIds, dateMatchIds])
 
   // The marked-unpaid chase count — the same figure as the sidebar cashier
   // badge, so the number can be traced: sidebar → All Shifts card → this
   // category. Payment view orders are already !isPaid && !isVoid.
-  const markedCount = useMemo(() => orders.filter((o) => o.unpaidAcknowledged).length, [orders])
+  // The marked-unpaid chase counts, split by origin so the two sub-tabs can
+  // badge how many debts each holds. Payment view orders are already
+  // !isPaid && !isVoid, so only the acknowledgement flag/origin matters.
+  const cashierMarkedCount = useMemo(
+    () => orders.filter((o) => o.unpaidAcknowledged && o.unpaidAcknowledgedById != null).length,
+    [orders]
+  )
+  const systemMarkedCount = useMemo(
+    () => orders.filter((o) => o.unpaidAcknowledged && o.unpaidAcknowledgedById == null).length,
+    [orders]
+  )
+  const markedCount = cashierMarkedCount + systemMarkedCount
+
+  // Payment view shows every order for the scope and keeps growing — nothing is
+  // dropped or paged. The body scrolls on small displays, and SSE prepends new
+  // arrivals at the top without reloading the page.
+  const displayedOrders = filtered
 
   const accumulatedTotal = useMemo(
     () => selectedOrders.reduce((sum, o) => sum + Number(o.totalPrice), 0),
@@ -2658,7 +2606,7 @@ function PaymentView({ shiftType, operationDay }: { shiftType?: string; operatio
     try {
       await markOrderUnpaidWithCustomer(orderId, user.id, customerId)
       setUnpaidPickerOrder(null)
-      await refreshPayment({ silent: true })
+      await loadPayment({ silent: true })
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to mark order unpaid")
     } finally {
@@ -2673,7 +2621,7 @@ function PaymentView({ shiftType, operationDay }: { shiftType?: string; operatio
     try {
       await assignOrderCustomer(customerPickerOrder.id, customerId, user.id)
       setCustomerPickerOrder(null)
-      await refreshPayment({ silent: true })
+      await loadPayment({ silent: true })
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to assign customer")
     } finally {
@@ -2686,7 +2634,7 @@ function PaymentView({ shiftType, operationDay }: { shiftType?: string; operatio
     setError("")
     try {
       await unassignOrderCustomer(order.id)
-      await refreshPayment({ silent: true })
+      await loadPayment({ silent: true })
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to remove customer")
     } finally {
@@ -2701,7 +2649,7 @@ function PaymentView({ shiftType, operationDay }: { shiftType?: string; operatio
     setError("")
     try {
       await unmarkOrderAsUnpaid(order.id)
-      await refreshPayment({ silent: true })
+      await loadPayment({ silent: true })
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to undo mark unpaid")
     } finally {
@@ -2766,7 +2714,7 @@ function PaymentView({ shiftType, operationDay }: { shiftType?: string; operatio
             <Button
               size="sm"
               className="bg-green-100 text-green-700 hover:bg-green-200 border-green-200"
-              onClick={() => { setPayOrder(order); setPayMethod(null); setPayMpesaAmount(""); setPayCashAmount("") }}
+              onClick={() => { void openPay(order) }}
             >
               <Banknote />
               Pay
@@ -2835,96 +2783,137 @@ function PaymentView({ shiftType, operationDay }: { shiftType?: string; operatio
         <>
           <DataTable
             columns={paymentColumns}
-            data={filtered}
+            data={displayedOrders}
             renderCell={renderCell}
             keyExtractor={(order) => order.id}
-            emptyMessage="No unpaid orders found"
+            emptyMessage={
+              payCategory === "MARKED"
+                ? markedSource === "SYSTEM"
+                  ? "No system-marked unpaid orders"
+                  : "No cashier-marked unpaid orders"
+                : "No unpaid orders found"
+            }
             dense
             bodyMaxHeight="calc(100vh - 320px)"
             bodyRef={tableBodyRef}
             header={
-              // One toolbar row: category tabs on the left, search + actions on
-              // the right. The shift is already known from the card the cashier
-              // clicked, so no title row is spent on it — the space goes to rows.
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  {([
-                    { key: "NEW" as const, label: "New Orders" },
-                    { key: "MARKED" as const, label: "Marked Unpaid" },
-                  ]).map((tab) => (
-                    <button
-                      key={tab.key}
-                      onClick={() => setPayCategory(tab.key)}
-                      className={`inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold uppercase transition-colors ${
-                        payCategory === tab.key
-                          ? tab.key === "NEW"
-                            ? "bg-green-100 text-green-700"
-                            : "bg-red-100 text-red-700"
-                          : tab.key === "NEW"
-                          ? "text-green-400 hover:text-green-600"
-                          : "text-red-400 hover:text-red-600"
-                      }`}
+              // Row 1: category tabs left, search + actions anchored right. Row 2
+              // (Marked Unpaid only): the origin sub-tabs, so the extra controls
+              // take their own line instead of crowding the search/Batch row.
+              <div className="flex flex-col gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {([
+                      { key: "NEW" as const, label: "New Orders" },
+                      { key: "MARKED" as const, label: "Marked Unpaid" },
+                    ]).map((tab) => (
+                      <button
+                        key={tab.key}
+                        onClick={() => setPayCategory(tab.key)}
+                        className={`inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold uppercase transition-colors ${
+                          payCategory === tab.key
+                            ? tab.key === "NEW"
+                              ? "bg-green-100 text-green-700"
+                              : "bg-red-100 text-red-700"
+                            : tab.key === "NEW"
+                            ? "text-green-400 hover:text-green-600"
+                            : "text-red-400 hover:text-red-600"
+                        }`}
+                      >
+                        {tab.label}
+                        {tab.key === "MARKED" && markedCount > 0 && (
+                          <span
+                            title={`${markedCount} marked-unpaid order${markedCount !== 1 ? "s" : ""} awaiting reconciliation`}
+                            className="ml-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white"
+                          >
+                            {markedCount}
+                          </span>
+                        )}
+                      </button>
+                    ))}
+
+                    {newOrderCount > 0 && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={scrollToNewestOrders}
+                        className="border-green-200 bg-green-50 text-green-700 hover:bg-green-100 hover:text-green-800"
+                      >
+                        <ArrowUp className="h-3.5 w-3.5" />
+                        {newOrderCount} new order{newOrderCount !== 1 ? "s" : ""}
+                      </Button>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Input
+                      placeholder="Search by order number..."
+                      value={orderSearch}
+                      onChange={(e) => setOrderSearch(e.target.value)}
+                      className="w-56 sm:w-64"
+                    />
+                    {!shiftType && (
+                      <DatePicker
+                        value={selectedDate}
+                        onChange={setSelectedDate}
+                        placeholder="Filter by date"
+                      />
+                    )}
+                    <Button
+                      className="bg-blue-100 text-blue-700 hover:bg-blue-200 border-blue-200"
+                      onClick={openWizard}
                     >
-                      {tab.label}
-                      {tab.key === "MARKED" && markedCount > 0 && (
-                        <span
-                          title={`${markedCount} marked-unpaid order${markedCount !== 1 ? "s" : ""} awaiting reconciliation`}
-                          className="ml-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white"
+                      <Landmark />
+                      Batch Payment
+                    </Button>
+                  </div>
+                </div>
+
+                {payCategory === "MARKED" && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex items-center gap-1 rounded-full border border-admin-card-border bg-admin-content p-0.5">
+                      {([
+                        { key: "CASHIER" as const, label: "Cashier Marked", count: cashierMarkedCount },
+                        { key: "SYSTEM" as const, label: "System Marked", count: systemMarkedCount },
+                      ]).map((sub) => (
+                        <button
+                          key={sub.key}
+                          onClick={() => setMarkedSource(sub.key)}
+                          aria-pressed={markedSource === sub.key}
+                          title={
+                            sub.key === "CASHIER"
+                              ? "Marked unpaid by a cashier during service (customer attached)"
+                              : "Auto-marked unpaid by the system at shift close"
+                          }
+                          className={`inline-flex items-center rounded-full px-2.5 py-1 text-[11px] font-semibold uppercase transition-all ${
+                            markedSource === sub.key
+                              ? sub.key === "SYSTEM"
+                                ? "bg-red-600 text-white shadow-sm ring-1 ring-inset ring-red-800/30"
+                                : "bg-blue-600 text-white shadow-sm ring-1 ring-inset ring-blue-800/30"
+                              : "text-admin-muted hover:bg-admin-card hover:text-admin-header-text"
+                          }`}
                         >
-                          {markedCount}
-                        </span>
-                      )}
-                    </button>
-                  ))}
-
-                {newOrderCount > 0 && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={scrollToNewestOrders}
-                    className="border-green-200 bg-green-50 text-green-700 hover:bg-green-100 hover:text-green-800"
-                  >
-                    <ArrowUp className="h-3.5 w-3.5" />
-                    {newOrderCount} new order{newOrderCount !== 1 ? "s" : ""}
-                  </Button>
+                          {sub.label}
+                          {sub.count > 0 && (
+                            <span
+                              className={`ml-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-bold ${
+                                markedSource === sub.key
+                                  ? "bg-white/25 text-white"
+                                  : sub.key === "SYSTEM"
+                                  ? "bg-red-500 text-white"
+                                  : "bg-blue-500 text-white"
+                              }`}
+                            >
+                              {sub.count}
+                            </span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 )}
               </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <Input
-                  placeholder="Search by order number..."
-                  value={orderSearch}
-                  onChange={(e) => setOrderSearch(e.target.value)}
-                  className="w-56 sm:w-64"
-                />
-                {!shiftType && (
-                  <DatePicker
-                    value={selectedDate}
-                    onChange={setSelectedDate}
-                    placeholder="Filter by date"
-                  />
-                )}
-                <Button
-                  className="bg-blue-100 text-blue-700 hover:bg-blue-200 border-blue-200"
-                  onClick={openWizard}
-                >
-                  <Landmark />
-                  Batch Payment
-                </Button>
-                {hasMore && (
-                  <Button
-                    variant="default"
-                    size="sm"
-                    onClick={loadMore}
-                    disabled={loading}
-                    className="whitespace-nowrap bg-orange-500 text-white hover:bg-orange-600 disabled:bg-orange-300"
-                  >
-                    {loading ? "Loading..." : loadedCount >= 100 ? "Load next 20 (past 100)..." : `Load next 20 of 100...`}
-                  </Button>
-                )}
-              </div>
-            </div>
-          }
+            }
           />
         </>
       )}
@@ -2946,7 +2935,7 @@ function PaymentView({ shiftType, operationDay }: { shiftType?: string; operatio
               </div>
 
               <div className="space-y-2">
-                {payOrder.OrderItem.map((item) => {
+                {(payOrder.OrderItem ?? []).map((item) => {
                   const accomp = [item.Starch?.name, item.Vegetable?.name].filter(Boolean).join(", ")
                   return (
                     <div

@@ -840,7 +840,7 @@ export async function getUnpaidOrderCount(): Promise<number> {
   return res.count
 }
 
-export async function getOrders(options?: { orderNumber?: number; search?: string; operationDay?: string; limit?: number; offset?: number; shiftId?: string; createdAt?: string }): Promise<{ orders: Order[]; total: number } | Order[]> {
+export async function getOrders(options?: { orderNumber?: number; search?: string; operationDay?: string; limit?: number; offset?: number; shiftId?: string; createdAt?: string; lean?: boolean; unpaidOnly?: boolean; unpaidAcknowledged?: boolean }): Promise<{ orders: Order[]; total: number } | Order[]> {
   if (window.electron?.order?.getAll) {
     return window.electron.order.getAll({
       orderNumber: options?.orderNumber,
@@ -848,6 +848,9 @@ export async function getOrders(options?: { orderNumber?: number; search?: strin
       operationDay: options?.operationDay,
       limit: options?.limit,
       offset: options?.offset,
+      lean: options?.lean,
+      unpaidOnly: options?.unpaidOnly,
+      unpaidAcknowledged: options?.unpaidAcknowledged,
     })
   }
   const query = new URLSearchParams()
@@ -858,8 +861,42 @@ export async function getOrders(options?: { orderNumber?: number; search?: strin
   if (options?.offset) query.append('offset', String(options.offset))
   if (options?.shiftId) query.append('shiftId', options.shiftId)
   if (options?.createdAt) query.append('createdAt', options.createdAt)
+  if (options?.lean) query.append('lean', 'true')
+  if (options?.unpaidOnly) query.append('unpaidOnly', 'true')
+  if (options?.unpaidAcknowledged !== undefined) query.append('unpaidAcknowledged', String(options.unpaidAcknowledged))
   const queryString = query.toString() ? `?${query.toString()}` : ""
   return apiFetch(`/orders${queryString}`)
+}
+
+/** Full order including line items — used to hydrate a lean list row. */
+export async function getOrder(orderId: string): Promise<Order> {
+  if (window.electron?.order?.get) return window.electron.order.get(orderId)
+  return apiFetch(`/orders/${orderId}`)
+}
+
+export interface OrderCounts {
+  all: number
+  unpaid: number
+  mpesa: number
+  cash: number
+  partial: number
+  voided: number
+  markedUnpaid: number
+  batch: number
+}
+
+/**
+ * Per-tab order counts over a scope. Cheap server-side counts so dashboards and
+ * entry cards never have to load full order rows just to show a number.
+ */
+export async function getOrderCounts(options?: { search?: string; operationDay?: string; orderNumber?: number }): Promise<OrderCounts> {
+  if (window.electron?.order?.getCounts) return window.electron.order.getCounts(options)
+  const query = new URLSearchParams()
+  if (options?.orderNumber !== undefined) query.append('orderNumber', String(options.orderNumber))
+  if (options?.search) query.append('search', options.search)
+  if (options?.operationDay) query.append('operationDay', options.operationDay)
+  const queryString = query.toString() ? `?${query.toString()}` : ""
+  return apiFetch(`/orders/counts${queryString}`)
 }
 
 /**

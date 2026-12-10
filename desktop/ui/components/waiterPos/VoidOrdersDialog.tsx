@@ -21,7 +21,7 @@ interface Props {
 }
 
 function itemsSummary(order: Order): string {
-  const parts = order.OrderItem.map((item) => `${item.qty}× ${item.name}`)
+  const parts = (order.OrderItem ?? []).map((item) => `${item.qty}× ${item.name}`)
   if (parts.length <= 3) return parts.join(", ")
   return `${parts.slice(0, 3).join(", ")} +${parts.length - 3} more`
 }

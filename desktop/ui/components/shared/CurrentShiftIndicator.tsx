@@ -60,7 +60,7 @@ function CurrentShiftIndicator({ roles, showManageButton = true, className }: Pr
   useEffect(() => {
     if (!currentShift?.isOpen) return
     let cancelled = false
-    Promise.all([getOrders({ limit: 10000 }), getUsers()])
+    Promise.all([getOrders({ limit: 10000, lean: true }), getUsers()])
       .then(([result, users]) => {
         if (cancelled) return
         const orders = 'orders' in result ? result.orders : result
