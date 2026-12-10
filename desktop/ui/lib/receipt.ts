@@ -33,7 +33,7 @@ export interface ReceiptFromOrderOptions {
  * say "3 x Dry Fish / Ugali x3", not "3 x Dry Fish / Ugali".
  */
 export function receiptFromOrder(order: Order, opts: ReceiptFromOrderOptions = {}): ReceiptData {
-  const items: ReceiptItem[] = order.OrderItem.map((item) => {
+  const items: ReceiptItem[] = (order.OrderItem ?? []).map((item) => {
     const starch = item.Starch
     const vegetable = item.Vegetable
     const unitPrice = Number(item.price)

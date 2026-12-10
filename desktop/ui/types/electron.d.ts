@@ -198,7 +198,8 @@ interface Order {
   customerAssignedById: string | null;
   customerAssignedAt: string | null;
   Customer?: { id: string; name: string; phone: string | null } | null;
-  OrderItem: OrderItem[];
+  /** Omitted on lean list rows; present on a single fetched order. */
+  OrderItem?: OrderItem[];
   User?: { name: string } | null;
 }
 
@@ -1599,7 +1600,9 @@ interface ElectronAPI {
   };
   order: {
     create: (data: CreateOrderData) => Promise<Order>;
-    getAll: (params?: { orderNumber?: number; search?: string; operationDay?: string; limit?: number; offset?: number }) => Promise<Order[]>;
+    getAll: (params?: { orderNumber?: number; search?: string; operationDay?: string; limit?: number; offset?: number; lean?: boolean; unpaidOnly?: boolean; unpaidAcknowledged?: boolean }) => Promise<Order[]>;
+    get: (orderId: string) => Promise<Order>;
+    getCounts: (params?: { orderNumber?: number; search?: string; operationDay?: string }) => Promise<{ all: number; unpaid: number; mpesa: number; cash: number; partial: number; voided: number; markedUnpaid: number; batch: number }>;
     getCount: () => Promise<{ count: number }>;
     getUnpaidCount: () => Promise<{ count: number }>;
     getPendingVoids: (userId: string) => Promise<Order[]>;

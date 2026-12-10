@@ -67,8 +67,8 @@ export function VoidOrderDialog({
   return (
     <>
       <Dialog open={open && !warningOpen} onOpenChange={handleOpenChange}>
-        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-md">
-          <DialogHeader>
+        <DialogContent className="flex max-h-[85vh] flex-col overflow-hidden sm:max-w-md">
+          <DialogHeader className="shrink-0">
             <DialogTitle>Void Order #{order?.orderNumber}</DialogTitle>
             <DialogDescription>
               This will void the entire order and restore all items to stock. This action cannot be undone.
@@ -76,8 +76,8 @@ export function VoidOrderDialog({
           </DialogHeader>
 
           {order && (
-            <div className="space-y-4">
-              <div className="grid grid-cols-1 gap-x-4 gap-y-2 rounded-lg border border-admin-card-border bg-admin-content p-4 text-sm sm:grid-cols-2">
+            <div className="flex min-h-0 flex-1 flex-col gap-4">
+              <div className="grid shrink-0 grid-cols-1 gap-x-4 gap-y-2 rounded-lg border border-admin-card-border bg-admin-content p-4 text-sm sm:grid-cols-2">
                 <div className="text-admin-muted">Waiter</div>
                 <div className="font-medium">{order.waiterName}</div>
                 <div className="text-admin-muted">Total</div>
@@ -86,7 +86,7 @@ export function VoidOrderDialog({
                 <div className="font-medium">{order.items.length}</div>
               </div>
 
-              <div className="space-y-2">
+              <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
                 {order.items.map((item) => (
                   <div
                     key={item.key}
@@ -104,12 +104,12 @@ export function VoidOrderDialog({
                 ))}
               </div>
 
-              <div className="flex items-center justify-between rounded-lg bg-red-100 p-4">
+              <div className="flex shrink-0 items-center justify-between rounded-lg bg-red-100 p-4">
                 <span className="font-medium text-admin-header-text">Total</span>
                 <span className="text-lg font-bold text-admin-header-text">{money(total)}</span>
               </div>
 
-              <div className="space-y-2">
+              <div className="shrink-0 space-y-2">
                 <label className="text-sm font-medium text-admin-header-text">Reason (optional)</label>
                 <div className="flex flex-wrap gap-2">
                   {REASONS.map((item) => (
@@ -126,7 +126,7 @@ export function VoidOrderDialog({
                 </div>
               </div>
 
-              <DialogFooter>
+              <DialogFooter className="shrink-0">
                 <Button type="button" variant="outline" onClick={() => handleOpenChange(false)}>
                   Cancel
                 </Button>

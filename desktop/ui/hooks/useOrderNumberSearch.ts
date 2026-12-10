@@ -10,10 +10,15 @@ import { getOrders } from "@/lib/api"
  * digits against the database instead, so an order number always finds its
  * order no matter how far back it was generated.
  */
-export function useOrderNumberSearch(searchInput: string, delay = 300): {
+export function useOrderNumberSearch(
+  searchInput: string,
+  delay = 300,
+  options?: { unpaidOnly?: boolean },
+): {
   matches: Order[]
   searching: boolean
 } {
+  const unpaidOnly = options?.unpaidOnly === true
   const [matches, setMatches] = useState<Order[]>([])
   const [searching, setSearching] = useState(false)
   const query = searchInput.trim()
@@ -35,7 +40,7 @@ export function useOrderNumberSearch(searchInput: string, delay = 300): {
       setSearching(true)
       timer = setTimeout(async () => {
         try {
-          const result = await getOrders({ search: query, limit: 100 })
+          const result = await getOrders({ search: query, limit: 100, unpaidOnly })
           const found = "orders" in result ? result.orders : result
           if (!cancelled) setMatches(found)
         } catch {
@@ -51,7 +56,7 @@ export function useOrderNumberSearch(searchInput: string, delay = 300): {
       cancelled = true
       if (timer) clearTimeout(timer)
     }
-  }, [query, delay])
+  }, [query, delay, unpaidOnly])
 
   return { matches, searching }
 }

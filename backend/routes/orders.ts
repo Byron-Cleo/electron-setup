@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { Router, type Request } from "express";
 import prisma from "../db/db.js";
 import { emitLiveEvent } from "../events.js";
 import { Prisma, ServiceTime } from "../db/generated/prisma/client.js";
@@ -151,25 +151,26 @@ router.get("/pending-voids", async (req, res) => {
   }
 });
 
-router.get("/", async (req, res) => {
+// Shared filter builder for the order list and the per-tab counts. Both must
+// scope the exact same way, otherwise a tab badge disagrees with its table.
+// Returns `{ error }` for a bad query so callers can reply 400.
+async function buildOrderWhere(req: Request): Promise<{ where: Prisma.OrderWhereInput } | { error: string }> {
   const where: Prisma.OrderWhereInput = {};
   if (req.query.orderNumber !== undefined) {
     const n = Number(req.query.orderNumber);
     if (!Number.isInteger(n) || n < 1) {
-      return res.status(400).json({ error: "orderNumber must be a positive integer" });
+      return { error: "orderNumber must be a positive integer" };
     }
     where.orderNumber = n;
   }
 
-  // Partial order-number search across the WHOLE table, not just the loaded
-  // page. The cashier tabs only hold the newest orders in memory, so an order
-  // created before that page is invisible to a client-side filter. "orderNumber"
-  // is an Int column, so a contains-match has to be done on its text form.
+  // Partial order-number search across the WHOLE table. "orderNumber" is an Int
+  // column, so a contains-match has to be done on its text form.
   if (req.query.search !== undefined) {
     const q = String(req.query.search).trim();
     if (q !== "") {
       if (!/^\d+$/.test(q)) {
-        return res.status(400).json({ error: "search must contain digits only" });
+        return { error: "search must contain digits only" };
       }
       const matches = await prisma.$queryRaw<{ id: string }[]>(
         Prisma.sql`SELECT id FROM "Order" WHERE CAST("orderNumber" AS TEXT) LIKE ${`%${q}%`} ORDER BY "createdAt" DESC LIMIT 200`
@@ -178,14 +179,23 @@ router.get("/", async (req, res) => {
     }
   }
 
-  // Date filter across the WHOLE table (by shift operation day). The cashier
-  // tabs only hold the newest page in memory, so a client-side date filter can
-  // never surface orders from an earlier day. "operationDay" is stored as a
-  // UTC-midnight @db.Date, so we match it exactly.
+  // Status scope. The cashier payment and void lists only ever show active
+  // (unpaid, non-voided) orders, so filtering here instead of in the browser
+  // avoids shipping the whole paid history on every load and live refresh.
+  if (req.query.unpaidOnly === "true") {
+    where.isPaid = false;
+    where.isVoid = false;
+  }
+  if (req.query.unpaidAcknowledged !== undefined) {
+    where.unpaidAcknowledged = req.query.unpaidAcknowledged === "true";
+  }
+
+  // Date filter across the WHOLE table (by shift operation day). "operationDay"
+  // is stored as a UTC-midnight @db.Date, so we match it exactly.
   if (req.query.operationDay !== undefined) {
     const day = String(req.query.operationDay).trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) {
-      return res.status(400).json({ error: "operationDay must be YYYY-MM-DD" });
+      return { error: "operationDay must be YYYY-MM-DD" };
     }
     const opDay = new Date(`${day}T00:00:00.000Z`);
     const shifts = await prisma.shift.findMany({
@@ -197,19 +207,64 @@ router.get("/", async (req, res) => {
     where.shiftId = { in: shiftIds.length > 0 ? shiftIds : ["00000000-0000-0000-0000-000000000000"] };
   }
 
-  // Pagination params: limit (default 100), offset (default 0)
-  const limit = Math.min(Number(req.query.limit) || 100, 100);
-  const offset = Number(req.query.offset) || 0;
+  return { where };
+}
+
+// Per-tab badge counts over the same scope as the list. Cheap `count()` calls on
+// the indexed columns so the dashboard and entry cards never load full rows.
+router.get("/counts", async (req, res) => {
+  const built = await buildOrderWhere(req);
+  if ("error" in built) return res.status(400).json({ error: built.error });
+  const base = built.where;
+  try {
+    const [all, unpaid, mpesa, cash, partial, voided, markedUnpaid, batch] = await Promise.all([
+      prisma.order.count({ where: base }),
+      prisma.order.count({ where: { ...base, isPaid: false, isVoid: false, unpaidAcknowledged: false } }),
+      prisma.order.count({ where: { ...base, isPaid: true, paymentMethod: "mpesa" } }),
+      prisma.order.count({ where: { ...base, isPaid: true, paymentMethod: "cash" } }),
+      prisma.order.count({ where: { ...base, isPaid: true, paymentMethod: "mpesa-cash-partial" } }),
+      prisma.order.count({ where: { ...base, isVoid: true } }),
+      prisma.order.count({ where: { ...base, unpaidAcknowledged: true, isPaid: false, isVoid: false } }),
+      prisma.order.count({ where: { ...base, isPaid: true, paymentType: "BATCH" } }),
+    ]);
+    res.json({ all, unpaid, mpesa, cash, partial, voided, markedUnpaid, batch });
+  } catch (e) {
+    console.error("Error counting orders:", e);
+    res.status(500).json({ error: "Failed to count orders" });
+  }
+});
+
+router.get("/", async (req, res) => {
+  const built = await buildOrderWhere(req);
+  if ("error" in built) return res.status(400).json({ error: built.error });
+  const where = built.where;
+
+  // No hard cap: callers that want the whole table simply omit `limit` (the
+  // cashier lists load every order once and paginate in memory). `limit` is
+  // still honoured when supplied for bounded callers, and `offset` only then.
+  const hasLimit = req.query.limit !== undefined;
+  const limit = hasLimit ? Number(req.query.limit) : undefined;
+  if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) {
+    return res.status(400).json({ error: "limit must be a positive integer" });
+  }
+  const offset = req.query.offset !== undefined ? Number(req.query.offset) : 0;
+  if (!Number.isInteger(offset) || offset < 0) {
+    return res.status(400).json({ error: "offset must be a non-negative integer" });
+  }
+
+  // Lean rows skip the heavy OrderItem/Starch/Vegetable join. The cashier lists
+  // render no item data and fetch it per-order when a detail/print view opens.
+  const lean = req.query.lean === "true";
 
   try {
     const [orders, total] = await Promise.all([
       prisma.order.findMany({
         where,
         orderBy: { createdAt: "desc" },
-        take: limit,
-        skip: offset,
+        ...(limit !== undefined ? { take: limit } : {}),
+        ...(offset > 0 ? { skip: offset } : {}),
         include: {
-          OrderItem: { include: { Starch: true, Vegetable: true } },
+          ...(lean ? {} : { OrderItem: { include: { Starch: true, Vegetable: true } } }),
           User: { select: { name: true } },
           Customer: { select: { id: true, name: true, phone: true } },
           voidedOrder: { select: { id: true, orderNumber: true } },
@@ -221,6 +276,31 @@ router.get("/", async (req, res) => {
   } catch (e) {
     console.error("Error listing orders:", e);
     res.status(500).json({ error: "Failed to list orders" });
+  }
+});
+
+// Single order with its items, used to hydrate a lean list row when a detail,
+// payment or receipt-reprint view needs the full line data.
+router.get("/:id", async (req, res) => {
+  const { id } = req.params;
+  if (!isUuid(id)) {
+    return res.status(400).json({ error: "id must be a valid order id" });
+  }
+  try {
+    const order = await prisma.order.findUnique({
+      where: { id },
+      include: {
+        OrderItem: { include: { Starch: true, Vegetable: true } },
+        User: { select: { name: true } },
+        Customer: { select: { id: true, name: true, phone: true } },
+        voidedOrder: { select: { id: true, orderNumber: true } },
+      },
+    });
+    if (!order) return res.status(404).json({ error: "Order not found" });
+    res.json(order);
+  } catch (e) {
+    console.error("Error fetching order:", e);
+    res.status(500).json({ error: "Failed to fetch order" });
   }
 });
 

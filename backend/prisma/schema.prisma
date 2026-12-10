@@ -164,6 +164,14 @@ model Order {
   // One replacement per void. Postgres treats NULLs as distinct, so ordinary
   // orders (no replacement link) are unaffected.
   @@unique([voidedOrderId])
+
+  // The cashier loads the whole list and orders it newest-first; without these
+  // the ORDER BY "createdAt" DESC forces a full-table sort on every request.
+  @@index([createdAt])
+  @@index([shiftId, createdAt])
+  // Tab badge counts filter on these flags over the same shift/created scope.
+  @@index([isPaid, createdAt])
+  @@index([isVoid, createdAt])
 }
 
 model OrderItem {
