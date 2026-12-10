@@ -61,6 +61,7 @@ export function PendingOrdersTable({
   const [loadingDetail, setLoadingDetail] = useState(false)
   const [voidingOrderId, setVoidingOrderId] = useState<string | null>(null)
   const [voidDeniedOpen, setVoidDeniedOpen] = useState(false)
+  const [voidDeniedOrderNumber, setVoidDeniedOrderNumber] = useState<number | null>(null)
   const [voidTarget, setVoidTarget] = useState<OutstandingOrderRow | null>(null)
   const [voidDetail, setVoidDetail] = useState<VoidOrderDetails | null>(null)
   const [voidDetailLoading, setVoidDetailLoading] = useState(false)
@@ -71,6 +72,13 @@ export function PendingOrdersTable({
   const isCashierOnly = useMemo(() => {
     const roles = (currentUser?.roles && currentUser.roles.length > 0 ? currentUser.roles : [currentUser?.role]).filter(Boolean) as string[]
     return roles.length > 0 && roles.every((r) => r === "cashier")
+  }, [currentUser])
+
+  // Only managers and admins may void. A cashier (or any other role) sees a
+  // locked control instead of the Void button and is told to alert a manager.
+  const canVoid = useMemo(() => {
+    const roles = (currentUser?.roles && currentUser.roles.length > 0 ? currentUser.roles : [currentUser?.role]).filter(Boolean) as string[]
+    return roles.includes("admin") || roles.includes("manager")
   }, [currentUser])
 
   const selectedRows = useMemo(() => rows.filter((row) => selectedIds.has(row.id)), [rows, selectedIds])
@@ -197,7 +205,8 @@ export function PendingOrdersTable({
   // Void card) and pull the food items so the manager sees what is being
   // voided before committing.
   async function openVoidDialog(row: OutstandingOrderRow) {
-    if (isCashierOnly) {
+    if (!canVoid) {
+      setVoidDeniedOrderNumber(row.orderNumber)
       setVoidDeniedOpen(true)
       return
     }
@@ -310,9 +319,7 @@ export function PendingOrdersTable({
                 variant="destructive"
                 onClick={() => openVoidDialog(row)}
                 disabled={voidingOrderId === row.id}
-                aria-disabled={isCashierOnly || voidingOrderId === row.id}
-                className={isCashierOnly ? "opacity-50" : undefined}
-                title={isCashierOnly ? "Cashiers cannot void orders" : undefined}
+                title={canVoid ? undefined : `Cashiers cannot void orders. Alert a manager to void order #${row.orderNumber}.`}
               >
                 {voidingOrderId === row.id ? "Voiding…" : "Void"}
               </Button>
@@ -392,7 +399,7 @@ export function PendingOrdersTable({
         confirmWarningStep
       />
 
-      <Dialog open={voidDeniedOpen} onOpenChange={setVoidDeniedOpen}>
+      <Dialog open={voidDeniedOpen} onOpenChange={(open) => { setVoidDeniedOpen(open); if (!open) setVoidDeniedOrderNumber(null) }}>
         <DialogContent className="sm:max-w-md border-red-300 bg-red-50">
           <DialogHeader className="items-center text-center sm:text-center">
             <div className="mx-auto mb-2 flex h-12 w-12 items-center justify-center rounded-full bg-red-100 text-red-600">
@@ -400,11 +407,13 @@ export function PendingOrdersTable({
             </div>
             <DialogTitle className="w-full text-center text-red-700">Void Not Allowed</DialogTitle>
             <DialogDescription className="w-full text-center text-red-700/90">
-              A Cashier is NOT allowed to Void an Order. Please Contact Manager to Void Order.
+              {isCashierOnly
+                ? `You are a Cashier and are NOT allowed to void Order #${voidDeniedOrderNumber}. Please alert the manager to void this order instead.`
+                : `Your account is NOT allowed to void Order #${voidDeniedOrderNumber}. Please alert the manager to void this order instead.`}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter className="sm:justify-center">
-            <Button className="bg-red-600 text-white hover:bg-red-700" onClick={() => setVoidDeniedOpen(false)}>OK</Button>
+            <Button className="bg-red-600 text-white hover:bg-red-700" onClick={() => { setVoidDeniedOpen(false); setVoidDeniedOrderNumber(null) }}>OK</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
