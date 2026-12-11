@@ -13,7 +13,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import { getOrders, getOrder, voidOrder, updateOrderPayment, listShifts, getCurrentShift, getShiftConfigs, getUnpaidOrderCount, markOrderUnpaidWithCustomer, assignOrderCustomer, unassignOrderCustomer, unmarkOrderAsUnpaid, printReceipt } from "@/lib/api"
+import { getOrders, getOrderCounts, getOrder, voidOrder, updateOrderPayment, listShifts, getCurrentShift, getShiftConfigs, getUnpaidOrderCount, markOrderUnpaidWithCustomer, assignOrderCustomer, unassignOrderCustomer, unmarkOrderAsUnpaid, printReceipt } from "@/lib/api"
 import { receiptFromOrder } from "@/lib/receipt"
 import { cn, formatElapsed, elapsedSeverity, ELAPSED_SEVERITY_CLASS, unpaidMarkedByLabel } from "@/lib/utils"
 import { PARTIAL_METHOD, isPartialMethod, formatPaymentMethod, validateSplit, allocateBatchSplit, type PaymentMethodValue } from "@/lib/payment"
@@ -48,16 +48,6 @@ function LoadingSpinner({
       <Loader2 className={cn("animate-spin text-admin-muted", sizeClass)} />
       {text && <p className="text-sm text-admin-muted">{text}</p>}
     </div>
-  )
-}
-
-function StatCardSkeleton({ label }: { label: string }) {
-  return (
-    <Card className="p-6">
-      <div className="flex min-h-[88px] items-center justify-center">
-        <LoadingSpinner size="md" text={`Loading ${label}...`} className="py-0" />
-      </div>
-    </Card>
   )
 }
 
@@ -509,105 +499,51 @@ function Cashier() {
 }
 
 function DashboardView({ onNavigate }: { onNavigate: (v: CashierView, shiftType?: string) => void }) {
-  const [counts, setCounts] = useState({ total: 0, unpaid: 0, voided: 0, dayShift: 0, nightShift: 0, debt: 0 })
+  const [counts, setCounts] = useState({ total: 0, unpaid: 0, debt: 0 })
   const [loading, setLoading] = useState(true)
   const user = useAuthStore((s) => s.user)
   const isCashier = isPlainCashier(user)
-  const { shiftTypeById: preloadShiftTypeById } = useCashierPreload()
 
-  const refreshCounts = useCallback(async () => {
-    try {
-      const [result, shifts] = await Promise.all([getOrders({ limit: 10000, lean: true }), listShifts()])
-      const orders = 'orders' in result ? result.orders : result
-
-      const shiftTypeById = new Map(shifts.map((s) => [s.id, s.type]))
-
-      const dayShiftOrders = orders.filter((o) => o.shiftId && shiftTypeById.get(o.shiftId) === "DAY")
-      const nightShiftOrders = orders.filter((o) => o.shiftId && shiftTypeById.get(o.shiftId) === "NIGHT")
-
-      const debt = shifts.reduce((sum, s) => sum + Number(s.outstanding ?? 0), 0)
-      setCounts({
-        total: orders.length,
-        unpaid: orders.filter((o) => !o.isPaid && !o.isVoid).length,
-        voided: orders.filter((o) => o.isVoid).length,
-        dayShift: dayShiftOrders.length,
-        nightShift: nightShiftOrders.length,
-        debt,
-      })
-    } catch { /* ignore */ }
+  // The cards only need aggregate figures, so ask the backend for counts (a
+  // handful of cheap count() queries) instead of downloading every order row
+  // and tallying them in the browser. Debt still comes from the shift snapshots.
+  const loadCounts = useCallback(async () => {
+    const [c, shifts] = await Promise.all([getOrderCounts(), listShifts()])
+    const debt = shifts.reduce((sum, s) => sum + Number(s.outstanding ?? 0), 0)
+    return {
+      total: c.all,
+      // The card's "unpaid" has always meant every not-paid, not-void order,
+      // including the marked-unpaid backlog, so fold both counts back together.
+      unpaid: c.unpaid + c.markedUnpaid,
+      debt,
+    }
   }, [])
 
+  const refreshCounts = useCallback(() => {
+    return loadCounts()
+      .then(setCounts)
+      .catch(() => { /* ignore */ })
+      .finally(() => setLoading(false))
+  }, [loadCounts])
+
+  // Runs once on mount (no dependency on the shift preload, so no double fetch)
+  // and again on live events below.
   useEffect(() => {
     let cancelled = false
-    async function loadData() {
-      setLoading(true)
-      try {
-        // Use preloaded shift data if available to avoid calling listShifts()
-        let shiftTypeById: Map<string, string>
-        if (preloadShiftTypeById.size > 0) {
-          shiftTypeById = preloadShiftTypeById
-          // Orders for counts + full shift list for the all-time outstanding debt
-          const [result, shifts] = await Promise.all([getOrders({ limit: 10000, lean: true }), listShifts()])
-          const orders = 'orders' in result ? result.orders : result
-
-          if (cancelled) return
-
-          const dayShiftOrders = orders.filter((o) => o.shiftId && shiftTypeById.get(o.shiftId) === "DAY")
-          const nightShiftOrders = orders.filter((o) => o.shiftId && shiftTypeById.get(o.shiftId) === "NIGHT")
-
-          const debt = shifts.reduce((sum, s) => sum + Number(s.outstanding ?? 0), 0)
-          setCounts({
-            total: orders.length,
-            unpaid: orders.filter((o) => !o.isPaid && !o.isVoid).length,
-            voided: orders.filter((o) => o.isVoid).length,
-            dayShift: dayShiftOrders.length,
-            nightShift: nightShiftOrders.length,
-            debt,
-          })
-        } else {
-          // Fallback: fetch both orders and shifts
-          const [result, shifts] = await Promise.all([getOrders({ limit: 10000, lean: true }), listShifts()])
-          if (cancelled) return
-          const orders = 'orders' in result ? result.orders : result
-
-          shiftTypeById = new Map(shifts.map((s) => [s.id, s.type]))
-
-          const dayShiftOrders = orders.filter((o) => o.shiftId && shiftTypeById.get(o.shiftId) === "DAY")
-          const nightShiftOrders = orders.filter((o) => o.shiftId && shiftTypeById.get(o.shiftId) === "NIGHT")
-
-          const debt = shifts.reduce((sum, s) => sum + Number(s.outstanding ?? 0), 0)
-          setCounts({
-            total: orders.length,
-            unpaid: orders.filter((o) => !o.isPaid && !o.isVoid).length,
-            voided: orders.filter((o) => o.isVoid).length,
-            dayShift: dayShiftOrders.length,
-            nightShift: nightShiftOrders.length,
-            debt,
-          })
-        }
-      } catch { /* ignore */ } finally {
-        if (!cancelled) setLoading(false)
-      }
-    }
-    loadData()
+    loadCounts()
+      .then((next) => { if (!cancelled) setCounts(next) })
+      .catch(() => { /* ignore */ })
+      .finally(() => { if (!cancelled) setLoading(false) })
     return () => { cancelled = true }
-  }, [preloadShiftTypeById])
+  }, [loadCounts])
 
   useLiveRefresh(
     ["order.created", "order.paid", "order.voided", "order.unpaid-ack", "order.unpaid-ack-undo", "shift.opened", "shift.closed", "order.customer-assigned", "order.customer-unassigned"],
     refreshCounts
   )
 
-  if (loading) {
-    return (
-      <div className="mx-auto grid w-full max-w-5xl grid-cols-1 justify-items-center gap-x-5 gap-y-5 md:grid-cols-2">
-        <div className="w-full md:w-[80%]"><StatCardSkeleton label="Payment" /></div>
-        <div className="w-full md:w-[80%]"><StatCardSkeleton label="Customer Debts" /></div>
-        <div className="w-full md:w-[80%]"><StatCardSkeleton label="Orders" /></div>
-        <div className="w-full md:w-[80%]"><StatCardSkeleton label="Voids" /></div>
-      </div>
-    )
-  }
+  // Render the card grid immediately; only the figures pulse until counts land.
+  const showValue = !loading
 
   return (
     <div className="mx-auto grid w-full max-w-5xl grid-cols-1 justify-items-center gap-x-5 gap-y-5 md:grid-cols-2">
@@ -622,7 +558,9 @@ function DashboardView({ onNavigate }: { onNavigate: (v: CashierView, shiftType?
             <div className="min-w-0">
               <Heading as="h3" className="text-lg text-admin-header-text">Payment</Heading>
               <div className="mt-1 flex items-center gap-2">
-                {counts.unpaid > 0 ? (
+                {!showValue ? (
+                  <span className="inline-block h-4 w-16 animate-pulse rounded-full bg-muted" />
+                ) : counts.unpaid > 0 ? (
                   <span className="inline-flex items-center gap-1 rounded-full bg-orange-100 px-2 py-0.5 text-xs font-semibold text-orange-700">
                     <span className="h-1.5 w-1.5 rounded-full bg-orange-500" />
                     {counts.unpaid} unpaid
@@ -649,7 +587,7 @@ function DashboardView({ onNavigate }: { onNavigate: (v: CashierView, shiftType?
               <div className="mt-1 flex items-center gap-2">
                 <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-700">
                   <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-                  Debt {money(counts.debt)}
+                  {showValue ? `Debt ${money(counts.debt)}` : <span className="inline-block h-3 w-16 animate-pulse rounded bg-amber-500/40" />}
                 </span>
               </div>
               <p className="mt-1 text-xs text-admin-muted">Review and collect outstanding debts, then confirm pending orders with waiters at shift end.</p>
@@ -670,9 +608,9 @@ function DashboardView({ onNavigate }: { onNavigate: (v: CashierView, shiftType?
               <div className="mt-1 flex items-center gap-2">
                 <span className="inline-flex items-center gap-1 rounded-full bg-green-100 px-2 py-0.5 text-xs font-semibold text-green-700">
                   <span className="h-1.5 w-1.5 rounded-full bg-green-500" />
-                  {counts.total} total
+                  {showValue ? `${counts.total} total` : <span className="inline-block h-3 w-12 animate-pulse rounded bg-green-500/40" />}
                 </span>
-                {counts.unpaid > 0 && (
+                {showValue && counts.unpaid > 0 && (
                   <span className="inline-flex items-center gap-1 rounded-full bg-orange-100 px-2 py-0.5 text-xs font-semibold text-orange-700">
                     {counts.unpaid} unpaid
                   </span>
@@ -708,6 +646,8 @@ function DashboardView({ onNavigate }: { onNavigate: (v: CashierView, shiftType?
               <div className="mt-1 flex items-center gap-2">
                 {isCashier ? (
                   <span className="text-sm text-admin-muted">Requires manager role</span>
+                ) : !showValue ? (
+                  <span className="inline-block h-4 w-20 animate-pulse rounded-full bg-muted" />
                 ) : counts.unpaid > 0 ? (
                   <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-700">
                     <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
@@ -2870,7 +2810,7 @@ function PaymentView({ shiftType, operationDay }: { shiftType?: string; operatio
                 </div>
 
                 {payCategory === "MARKED" && (
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center justify-center gap-2">
                     <div className="flex items-center gap-1 rounded-full border border-admin-card-border bg-admin-content p-0.5">
                       {([
                         { key: "CASHIER" as const, label: "Cashier Marked", count: cashierMarkedCount },
