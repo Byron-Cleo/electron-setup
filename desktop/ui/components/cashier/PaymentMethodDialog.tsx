@@ -69,15 +69,15 @@ export function PaymentMethodDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!processing) onOpenChange(next) }}>
-      <DialogContent className="sm:max-w-xl">
-        <DialogHeader>
+      <DialogContent className="flex max-h-[85vh] flex-col overflow-hidden sm:max-w-xl">
+        <DialogHeader className="shrink-0">
           <DialogTitle className={cn("text-center text-xs font-black uppercase tracking-widest", order ? "text-green-600" : "text-blue-600")}>
             {order ? `Pay Order #${order.orderNumber}` : title}
           </DialogTitle>
           {description && !order ? <DialogDescription className="text-center">{description}</DialogDescription> : null}
         </DialogHeader>
 
-        <div className="space-y-4">
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
           {order ? (
             <>
               <div className="grid grid-cols-1 gap-x-4 gap-y-2 rounded-lg border border-admin-card-border bg-admin-content p-4 text-sm sm:grid-cols-2">
@@ -87,7 +87,7 @@ export function PaymentMethodDialog({
                 <div className="font-medium">{order.waiterName || "—"}</div>
               </div>
 
-              <div className="space-y-2">
+              <div className={cn("space-y-2", order.items.length > 5 && "max-h-[40vh] overflow-y-auto pr-1")}>
                 {order.items.map((item) => (
                   <div
                     key={item.key}
@@ -209,9 +209,9 @@ export function PaymentMethodDialog({
           )}
         </div>
 
-        {errorText ? <p className="text-center text-sm font-medium text-red-600">{errorText}</p> : null}
+        {errorText ? <p className="shrink-0 text-center text-sm font-medium text-red-600">{errorText}</p> : null}
 
-        <DialogFooter>
+        <DialogFooter className="shrink-0">
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={processing}>
             Cancel
           </Button>

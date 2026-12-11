@@ -879,6 +879,10 @@ export interface WaiterOrderSummaryRow {
   voided: number
   /** Money collected from the paid orders in this shift. */
   paidAmount: number
+  /** Orders in this shift that are neither paid nor voided — still awaiting payment. */
+  pending: number
+  /** Money those awaiting-payment orders are worth. */
+  pendingAmount: number
 }
 
 /** Per (operation day, shift) order tally for one waiter's My Orders table. */
@@ -895,6 +899,10 @@ export interface WaiterRosterEntry {
   orderCount: number
   /** Money the generated orders are worth, voided orders excluded. */
   totalAmount: number
+  /** Orders that are neither paid nor voided — still awaiting payment. */
+  pendingCount: number
+  /** Money those awaiting-payment orders are worth. */
+  pendingAmount: number
 }
 
 /** Active waiters with their all-time generated order count (most first). */

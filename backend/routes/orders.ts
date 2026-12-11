@@ -262,6 +262,8 @@ router.get("/waiter-summary", async (req, res) => {
         paid: bigint;
         voided: bigint;
         paidAmount: number;
+        pending: bigint;
+        pendingAmount: number;
       }[]
     >(Prisma.sql`
       SELECT
@@ -271,7 +273,9 @@ router.get("/waiter-summary", async (req, res) => {
         COUNT(*) AS total,
         COUNT(*) FILTER (WHERE o."isPaid" AND NOT o."isVoid") AS paid,
         COUNT(*) FILTER (WHERE o."isVoid") AS voided,
-        COALESCE(SUM(o."totalPrice") FILTER (WHERE o."isPaid" AND NOT o."isVoid"), 0)::float8 AS "paidAmount"
+        COALESCE(SUM(o."totalPrice") FILTER (WHERE o."isPaid" AND NOT o."isVoid"), 0)::float8 AS "paidAmount",
+        COUNT(*) FILTER (WHERE NOT o."isPaid" AND NOT o."isVoid") AS pending,
+        COALESCE(SUM(o."totalPrice") FILTER (WHERE NOT o."isPaid" AND NOT o."isVoid"), 0)::float8 AS "pendingAmount"
       FROM "Order" o
       JOIN "Shift" s ON s."id" = o."shiftId"
       WHERE o."userId" = ${userId}::uuid
@@ -287,6 +291,8 @@ router.get("/waiter-summary", async (req, res) => {
         paid: Number(row.paid),
         voided: Number(row.voided),
         paidAmount: Math.round(Number(row.paidAmount)),
+        pending: Number(row.pending),
+        pendingAmount: Math.round(Number(row.pendingAmount)),
       })),
     );
   } catch (e) {
@@ -302,13 +308,15 @@ router.get("/waiter-summary", async (req, res) => {
 router.get("/waiter-roster", async (_req, res) => {
   try {
     const rows = await prisma.$queryRaw<
-      { userId: string; name: string; orderCount: bigint; totalAmount: number }[]
+      { userId: string; name: string; orderCount: bigint; totalAmount: number; pendingCount: bigint; pendingAmount: number }[]
     >(Prisma.sql`
       SELECT
         u."id" AS "userId",
         u."name" AS name,
         COUNT(o."id") AS "orderCount",
-        COALESCE(SUM(o."totalPrice") FILTER (WHERE NOT o."isVoid"), 0)::float8 AS "totalAmount"
+        COALESCE(SUM(o."totalPrice") FILTER (WHERE NOT o."isVoid"), 0)::float8 AS "totalAmount",
+        COUNT(o."id") FILTER (WHERE NOT o."isPaid" AND NOT o."isVoid") AS "pendingCount",
+        COALESCE(SUM(o."totalPrice") FILTER (WHERE NOT o."isPaid" AND NOT o."isVoid"), 0)::float8 AS "pendingAmount"
       FROM "User" u
       LEFT JOIN "Order" o ON o."userId" = u."id"
       WHERE u."isActive" = true
@@ -322,6 +330,8 @@ router.get("/waiter-roster", async (_req, res) => {
         name: row.name,
         orderCount: Number(row.orderCount),
         totalAmount: Math.round(Number(row.totalAmount)),
+        pendingCount: Number(row.pendingCount),
+        pendingAmount: Math.round(Number(row.pendingAmount)),
       })),
     );
   } catch (e) {
