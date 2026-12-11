@@ -186,6 +186,9 @@ interface Order {
   voidedOrder?: { id: string; orderNumber: number } | null;
   paymentType: string | null;
   batchId: string | null;
+  /** The cashier who cleared (paid) the order; null when it was never paid. */
+  paidById: string | null;
+  paidBy?: { id: string; name: string } | null;
   /** M-Pesa portion when paymentMethod = "mpesa-cash-partial"; null otherwise. */
   mpesaAmount: number | null;
   /** Cash portion when paymentMethod = "mpesa-cash-partial"; null otherwise. */
@@ -1600,14 +1603,16 @@ interface ElectronAPI {
   };
   order: {
     create: (data: CreateOrderData) => Promise<Order>;
-    getAll: (params?: { orderNumber?: number; search?: string; operationDay?: string; limit?: number; offset?: number; lean?: boolean; unpaidOnly?: boolean; unpaidAcknowledged?: boolean }) => Promise<Order[]>;
+    getAll: (params?: { orderNumber?: number; search?: string; operationDay?: string; limit?: number; offset?: number; lean?: boolean; unpaidOnly?: boolean; unpaidAcknowledged?: boolean; userId?: string }) => Promise<Order[]>;
     get: (orderId: string) => Promise<Order>;
-    getCounts: (params?: { orderNumber?: number; search?: string; operationDay?: string }) => Promise<{ all: number; unpaid: number; mpesa: number; cash: number; partial: number; voided: number; markedUnpaid: number; batch: number }>;
+    getCounts: (params?: { orderNumber?: number; search?: string; operationDay?: string; userId?: string }) => Promise<{ all: number; unpaid: number; mpesa: number; cash: number; partial: number; voided: number; markedUnpaid: number; batch: number }>;
+    getWaiterSummary: (userId: string) => Promise<{ shiftId: string; shiftType: string; operationDay: string; total: number; paid: number; voided: number; paidAmount: number }[]>;
+    getWaiterRoster: () => Promise<{ userId: string; name: string; orderCount: number; totalAmount: number }[]>;
     getCount: () => Promise<{ count: number }>;
     getUnpaidCount: () => Promise<{ count: number }>;
     getPendingVoids: (userId: string) => Promise<Order[]>;
     void: (orderId: string, data: { voidedById: string; reason?: string; allowPastShift?: boolean }) => Promise<Order>;
-    updatePayment: (orderId: string, data: { paymentMethod: "cash" | "mpesa" | "mpesa-cash-partial"; paymentType?: "SINGLE" | "BATCH"; batchId?: string; mpesaAmount?: number; cashAmount?: number }) => Promise<Order>;
+    updatePayment: (orderId: string, data: { paymentMethod: "cash" | "mpesa" | "mpesa-cash-partial"; paymentType?: "SINGLE" | "BATCH"; batchId?: string; mpesaAmount?: number; cashAmount?: number; paidById?: string }) => Promise<Order>;
     markUnpaid: (orderId: string, data: { acknowledgedById: string; customerId?: string }) => Promise<Order>;
     unmarkUnpaid: (orderId: string) => Promise<Order>;
     assignCustomer: (orderId: string, data: { customerId: string; assignedById: string }) => Promise<Order>;

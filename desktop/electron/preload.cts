@@ -148,11 +148,15 @@ electron.contextBridge.exposeInMainWorld("electron", {
   },
   order: {
     create: (data: any) => electron.ipcRenderer.invoke("order:create", data),
-    getAll: (params?: { orderNumber?: number; search?: string; operationDay?: string; limit?: number; offset?: number; lean?: boolean; unpaidOnly?: boolean; unpaidAcknowledged?: boolean }) =>
+    getAll: (params?: { orderNumber?: number; search?: string; operationDay?: string; limit?: number; offset?: number; lean?: boolean; unpaidOnly?: boolean; unpaidAcknowledged?: boolean; userId?: string }) =>
       electron.ipcRenderer.invoke("order:get-all", params),
     get: (orderId: string) => electron.ipcRenderer.invoke("order:get", orderId),
-    getCounts: (params?: { orderNumber?: number; search?: string; operationDay?: string }) =>
+    getCounts: (params?: { orderNumber?: number; search?: string; operationDay?: string; userId?: string }) =>
       electron.ipcRenderer.invoke("order:get-counts", params),
+    getWaiterSummary: (userId: string) =>
+      electron.ipcRenderer.invoke("order:get-waiter-summary", userId),
+    getWaiterRoster: () =>
+      electron.ipcRenderer.invoke("order:get-waiter-roster"),
     getCount: () => electron.ipcRenderer.invoke("order:get-count"),
     getUnpaidCount: () => electron.ipcRenderer.invoke("order:get-unpaid-count"),
     getPendingVoids: (userId: string) =>

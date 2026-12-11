@@ -840,7 +840,7 @@ export async function getUnpaidOrderCount(): Promise<number> {
   return res.count
 }
 
-export async function getOrders(options?: { orderNumber?: number; search?: string; operationDay?: string; limit?: number; offset?: number; shiftId?: string; createdAt?: string; lean?: boolean; unpaidOnly?: boolean; unpaidAcknowledged?: boolean }): Promise<{ orders: Order[]; total: number } | Order[]> {
+export async function getOrders(options?: { orderNumber?: number; search?: string; operationDay?: string; limit?: number; offset?: number; shiftId?: string; createdAt?: string; lean?: boolean; unpaidOnly?: boolean; unpaidAcknowledged?: boolean; userId?: string }): Promise<{ orders: Order[]; total: number } | Order[]> {
   if (window.electron?.order?.getAll) {
     return window.electron.order.getAll({
       orderNumber: options?.orderNumber,
@@ -851,6 +851,7 @@ export async function getOrders(options?: { orderNumber?: number; search?: strin
       lean: options?.lean,
       unpaidOnly: options?.unpaidOnly,
       unpaidAcknowledged: options?.unpaidAcknowledged,
+      userId: options?.userId,
     })
   }
   const query = new URLSearchParams()
@@ -861,11 +862,47 @@ export async function getOrders(options?: { orderNumber?: number; search?: strin
   if (options?.offset) query.append('offset', String(options.offset))
   if (options?.shiftId) query.append('shiftId', options.shiftId)
   if (options?.createdAt) query.append('createdAt', options.createdAt)
+  if (options?.userId) query.append('userId', options.userId)
   if (options?.lean) query.append('lean', 'true')
   if (options?.unpaidOnly) query.append('unpaidOnly', 'true')
   if (options?.unpaidAcknowledged !== undefined) query.append('unpaidAcknowledged', String(options.unpaidAcknowledged))
   const queryString = query.toString() ? `?${query.toString()}` : ""
   return apiFetch(`/orders${queryString}`)
+}
+
+export interface WaiterOrderSummaryRow {
+  shiftId: string
+  shiftType: string
+  operationDay: string
+  total: number
+  paid: number
+  voided: number
+  /** Money collected from the paid orders in this shift. */
+  paidAmount: number
+}
+
+/** Per (operation day, shift) order tally for one waiter's My Orders table. */
+export async function getWaiterOrderSummary(userId: string): Promise<WaiterOrderSummaryRow[]> {
+  if (window.electron?.order?.getWaiterSummary) {
+    return window.electron.order.getWaiterSummary(userId)
+  }
+  return apiFetch(`/orders/waiter-summary?userId=${encodeURIComponent(userId)}`)
+}
+
+export interface WaiterRosterEntry {
+  userId: string
+  name: string
+  orderCount: number
+  /** Money the generated orders are worth, voided orders excluded. */
+  totalAmount: number
+}
+
+/** Active waiters with their all-time generated order count (most first). */
+export async function getWaiterRoster(): Promise<WaiterRosterEntry[]> {
+  if (window.electron?.order?.getWaiterRoster) {
+    return window.electron.order.getWaiterRoster()
+  }
+  return apiFetch("/orders/waiter-roster")
 }
 
 /** Full order including line items — used to hydrate a lean list row. */
@@ -941,13 +978,14 @@ export async function updateOrderPayment(
   batchId?: string,
   mpesaAmount?: number,
   cashAmount?: number,
+  paidById?: string,
 ): Promise<Order> {
   if (window.electron?.order?.updatePayment) {
-    return window.electron.order.updatePayment(orderId, { paymentMethod, paymentType, batchId, mpesaAmount, cashAmount })
+    return window.electron.order.updatePayment(orderId, { paymentMethod, paymentType, batchId, mpesaAmount, cashAmount, paidById })
   }
   return apiFetch(`/orders/${orderId}/payment`, {
     method: "PATCH",
-    body: JSON.stringify({ paymentMethod, paymentType, batchId, mpesaAmount, cashAmount }),
+    body: JSON.stringify({ paymentMethod, paymentType, batchId, mpesaAmount, cashAmount, paidById }),
   })
 }
 

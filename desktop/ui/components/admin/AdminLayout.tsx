@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react"
 import { NavLink, Outlet } from "react-router-dom"
 import { useAuthStore } from "../../stores/auth"
-import { LayoutDashboard, Users, Contact, UtensilsCrossed, ChefHat, Warehouse, Receipt, LogOut, Settings, FileBarChart, FileBarChart2, Clock, ClipboardList, Menu } from "lucide-react"
+import { LayoutDashboard, Users, Contact, UtensilsCrossed, ChefHat, Warehouse, Receipt, LogOut, Settings, FileBarChart, FileBarChart2, Clock, ClipboardList, ClipboardCheck, Menu } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import {
   Sheet,
@@ -34,6 +34,7 @@ const allNavItems: {
   // cashier+waiter) jumps straight to the waiter POS to place orders. Admin
   // and manager can use it too, so they can test the full order→print flow.
   { label: "Waiter POS", path: "/waiter", icon: ClipboardList, roles: ["waiter", "admin", "manager"] },
+  { label: "My Orders", path: "/admin/waiter-orders", icon: ClipboardCheck, roles: ["waiter", "cashier", "admin", "manager"] },
   { label: "Reports", path: "/admin/reports", icon: FileBarChart, roles: ["admin", "manager"] },
   { label: "Reports-II", path: "/admin/reports-ii", icon: FileBarChart2, roles: ["admin", "manager"] },
   { label: "Users", path: "/admin/users", icon: Users, roles: ["admin", "manager"] },

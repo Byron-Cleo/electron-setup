@@ -2,19 +2,35 @@
 
 ## Platform
 
-Not Specified
+frontend + backend
 
 ## Status
 
-Complete
+In Progress
 
 ## Goals
 
+- Waiters see every order they generated, grouped by day and shift, with payment mode, paid amount, void count and the cashier who cleared it
+- Admins/managers also get a roster of every waiter with the orders generated and the money they are worth
 
 ## Notes
 
+- Feature spec: context/features/frontend/waiter-your-orders.md
+- Branch: feature/waiter/your-orders (not committed yet — awaiting the user's go-ahead)
+- New schema column: Order.paidById (nullable uuid) — records the cashier who cleared the order; rows paid before this stay null
 
 ## History
+
+### frontend + backend - 2026-12-11 — Waiter My Orders (day/shift history, roster, cashier column)
+
+- "My Orders" journey: sidebar item below Waiter POS + button in the waiter header, landing cards for admin/manager (My Orders / Waiter Orders)
+- Date table per waiter: one row per operation day + shift, weekday + date ("Wednesday, 09/12/2026"), Orders, Paid (paid/total), Paid Amount (KSH), Void
+- Day list reuses the cashier Orders tabs/badges/counts (ALL, New Unpaid, M-Pesa, Cash, Partial, Void, Batch, Marked Unpaid) and is details-only — no pay/void/assign/print
+- Details dialog hydrates the full order and lists the real menu lines (name, qty, unit price, charged starch/vegetable, line total) that sum to the order total
+- Admin/manager roster: every active waiter with orders generated + KSH amount (voided orders excluded from the money)
+- Backend: GET /api/orders accepts userId, new GET /api/orders/waiter-summary (per-shift tally incl. paidAmount) and GET /api/orders/waiter-roster
+- Cashier attribution: Order.paidById records who cleared an order; every payment route (Cashier, PendingOrdersTable, CustomerDetail ledger) sends the signed-in cashier; the day list shows a Cashier column
+- Deployed: backend rebuilt + pm2 restarted (new pid), db:sync applied the nullable paidById column, frontend rebuilt (npm run build + build:web --server same-origin), browser-verified end to end
 
 ### frontend + backend - 2026-12-09 — Customer Outstanding Debts drill-down with past-shift void bypass
 

@@ -10,10 +10,12 @@ import { formatPaymentMethod, allocateBatchSplit, type PaymentMethodValue } from
 import { PaymentMethodDialog, type PaymentDialogOrder } from "@/components/cashier/PaymentMethodDialog"
 import { money, parseAmountInput } from "@/components/cashier/debt-utils"
 import { useLiveRefresh } from "@/hooks/useLiveRefresh"
+import { useAuthStore } from "@/stores/auth"
 
 export default function CustomerDetail() {
   const { id } = useParams<{ id: string }>()
   const navigate = useNavigate()
+  const currentUser = useAuthStore((s) => s.user)
   const [customer, setCustomer] = useState<CustomerDetail | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState("")
@@ -142,7 +144,7 @@ export default function CustomerDetail() {
         const amount = Number(payingRow.totalPrice ?? 0)
         const mpesa = method === "mpesa" ? amount : method === "cash" ? 0 : parseAmountInput(mpesaAmount)
         const cash = method === "cash" ? amount : method === "mpesa" ? 0 : parseAmountInput(cashAmount)
-        await updateOrderPayment(payingRow.id, method, "SINGLE", undefined, mpesa, cash)
+        await updateOrderPayment(payingRow.id, method, "SINGLE", undefined, mpesa, cash, currentUser?.id)
         setSelectedIds((prev) => {
           const next = new Set(prev)
           next.delete(payingRow.id)
@@ -166,7 +168,7 @@ export default function CustomerDetail() {
             : method === "mpesa"
               ? 0
               : allocation?.cashAmount ?? 0
-          await updateOrderPayment(order.id, method, "BATCH", batchId, mpesa, cash)
+          await updateOrderPayment(order.id, method, "BATCH", batchId, mpesa, cash, currentUser?.id)
         }
         setSelectedIds(new Set())
       }
