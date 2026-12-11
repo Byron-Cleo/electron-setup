@@ -6,20 +6,28 @@ frontend + backend
 
 ## Status
 
-In Progress
+Complete
 
 ## Goals
 
 - Waiters see every order they generated, grouped by day and shift, with payment mode, paid amount, void count and the cashier who cleared it
 - Admins/managers also get a roster of every waiter with the orders generated and the money they are worth
+- Reports-II → Customers' Outstanding: customer and system-marked waiter rows drill down into the individual pending orders behind each balance
 
 ## Notes
 
-- Feature spec: context/features/frontend/waiter-your-orders.md
-- Branch: feature/waiter/your-orders (not committed yet — awaiting the user's go-ahead)
+- Feature specs: context/features/frontend/waiter-your-orders.md, context/features/frontend/outstanding-drilldown.md
+- Branches: feature/waiter/your-orders (merged, kept), feature/admin/outstanding-drilldown (Reports-II drill-down)
 - New schema column: Order.paidById (nullable uuid) — records the cashier who cleared the order; rows paid before this stay null
 
 ## History
+
+### frontend - 2026-12-11 — Reports-II Outstanding Drill-Down (customer + system-marked waiter rows)
+
+- Root cause: Reports-II → Customers' Outstanding has its own copy of the summary table (CustomersOutstandingDetail) that was never given an onRowClick handler, so customer and system-marked waiter rows were inert — the drill-down only existed on the Cashier → Customer Debts path
+- Fix: wired both tables to the existing drill-down components (CustomerOrderDetail / WaiterOrderDetail) with cursor-pointer + hover rows
+- No backend change needed — GET /api/reports/outstanding?type=&date=&customerId=|waiterId= already returns the individual orders[]
+- Browser-verified on 8 Dec 2026 DAY: AAS → 25 pending orders (KSH 8,310 = recorded balance), back → system-marked Fredrick → 2 orders (KSH 2,290 = recorded balance)
 
 ### frontend + backend - 2026-12-11 — Waiter My Orders (day/shift history, roster, cashier column)
 
