@@ -8,6 +8,8 @@ import { DataTable } from "@/components/ui/data-table"
 import BackButton from "@/components/shared/BackButton"
 import ShiftCloseDialog from "@/components/shift/ShiftCloseDialog"
 import ShiftReportIIView from "@/components/reports/ShiftReportII"
+import { CustomerOrderDetail } from "@/components/cashier/CustomerOrderDetail"
+import { WaiterOrderDetail } from "@/components/cashier/WaiterOrderDetail"
 import { WaitersReportDetail } from "./Reports"
 import { getShiftReport, listShiftsByRange, getShiftConfigs, getShift, getCustomersOutstanding } from "@/lib/api"
 import { useAuthStore } from "@/stores/auth"
@@ -731,6 +733,8 @@ function CustomersOutstandingDetail({
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [refreshTick, setRefreshTick] = useState(0)
+  const [selectedCustomer, setSelectedCustomer] = useState<CustomerOutstandingRow | null>(null)
+  const [selectedWaiter, setSelectedWaiter] = useState<SystemMarkedRow | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -796,6 +800,28 @@ function CustomersOutstandingDetail({
     }
   }
 
+  if (selectedCustomer) {
+    return (
+      <CustomerOrderDetail
+        customer={selectedCustomer}
+        date={date}
+        shiftType={shiftType}
+        onBack={() => setSelectedCustomer(null)}
+      />
+    )
+  }
+
+  if (selectedWaiter) {
+    return (
+      <WaiterOrderDetail
+        waiter={selectedWaiter}
+        date={date}
+        shiftType={shiftType}
+        onBack={() => setSelectedWaiter(null)}
+      />
+    )
+  }
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3 print:hidden">
@@ -849,6 +875,8 @@ function CustomersOutstandingDetail({
             columns={columns}
             data={report?.customers ?? []}
             renderCell={renderCell}
+            onRowClick={(row) => setSelectedCustomer(row)}
+            rowClassName={() => "cursor-pointer hover:bg-admin-content/50"}
             keyExtractor={(row) => row.customerId ?? "__unassigned__"}
             emptyMessage={
               loading ? "Loading report..." : "No outstanding balances for the selected shift."
@@ -904,6 +932,8 @@ function CustomersOutstandingDetail({
                 columns={systemMarkedColumns}
                 data={report?.systemMarked ?? []}
                 renderCell={renderSystemMarkedCell}
+                onRowClick={(row) => setSelectedWaiter(row)}
+                rowClassName={() => "cursor-pointer hover:bg-red-50/50"}
                 keyExtractor={(row) => row.waiterId}
                 emptyMessage={loading ? "Loading report..." : "No system-marked orders for this shift."}
               />
