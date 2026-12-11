@@ -41,6 +41,8 @@ interface Props {
   /** Fallback title used when no single order is provided (batch). */
   title?: string
   description?: string
+  /** Optional inline error (e.g. a failed payment) shown above the footer. */
+  errorText?: string | null
 }
 
 export function PaymentMethodDialog({
@@ -58,6 +60,7 @@ export function PaymentMethodDialog({
   order,
   title = "Payment",
   description,
+  errorText,
 }: Props) {
   const keyedMpesa = parseAmountInput(mpesaAmount)
   const keyedCash = parseAmountInput(cashAmount)
@@ -205,6 +208,8 @@ export function PaymentMethodDialog({
             </div>
           )}
         </div>
+
+        {errorText ? <p className="text-center text-sm font-medium text-red-600">{errorText}</p> : null}
 
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={processing}>
