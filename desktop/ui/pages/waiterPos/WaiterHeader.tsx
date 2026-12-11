@@ -1,4 +1,4 @@
-import { LogOut, Receipt, ShoppingBag, Store } from "lucide-react"
+import { ClipboardCheck, LogOut, Receipt, ShoppingBag, Store } from "lucide-react"
 import { Link, useLocation } from "react-router-dom"
 import { Button } from "@/components/ui/button"
 import { Heading } from "@/components/ui/heading"
@@ -66,6 +66,12 @@ export function WaiterHeader() {
           </div>
           <span className="hidden sm:inline text-sm font-medium text-brand-ebony">{user?.name || "Waiter"}</span>
         </div>
+        <Button variant="outline" size="sm" asChild title="View the orders you generated">
+          <Link to="/admin/waiter-orders">
+            <ClipboardCheck size={16} />
+            My Orders
+          </Link>
+        </Button>
         {adminSideRole && (
           <Button variant="outline" size="sm" asChild title={`Switch to your ${adminSideLabel} journey`}>
             <Link to="/admin">

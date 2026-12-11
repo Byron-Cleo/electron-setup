@@ -164,7 +164,7 @@ export function PendingOrdersTable({
         const amount = Number(payingRow.totalPrice)
         const mpesa = method === "mpesa" ? amount : method === "cash" ? 0 : parseAmountInput(mpesaAmount)
         const cash = method === "cash" ? amount : method === "mpesa" ? 0 : parseAmountInput(cashAmount)
-        await updateOrderPayment(payingRow.id, method, "SINGLE", undefined, mpesa, cash)
+        await updateOrderPayment(payingRow.id, method, "SINGLE", undefined, mpesa, cash, currentUser?.id)
         setSelectedIds((prev) => {
           const next = new Set(prev)
           next.delete(payingRow.id)
@@ -188,7 +188,7 @@ export function PendingOrdersTable({
             : method === "mpesa"
               ? 0
               : allocation?.cashAmount ?? 0
-          await updateOrderPayment(row.id, method, "BATCH", batchId, mpesa, cash)
+          await updateOrderPayment(row.id, method, "BATCH", batchId, mpesa, cash, currentUser?.id)
         }
         setSelectedIds(new Set())
       }

@@ -265,6 +265,7 @@ export function registerOrderListHandlers() {
     lean?: boolean;
     unpaidOnly?: boolean;
     unpaidAcknowledged?: boolean;
+    userId?: string;
   }) => {
     const query = new URLSearchParams();
     if (params?.orderNumber !== undefined) query.set("orderNumber", String(params.orderNumber));
@@ -272,6 +273,7 @@ export function registerOrderListHandlers() {
     if (params?.operationDay) query.set("operationDay", params.operationDay);
     if (params?.limit !== undefined) query.set("limit", String(params.limit));
     if (params?.offset !== undefined) query.set("offset", String(params.offset));
+    if (params?.userId) query.set("userId", params.userId);
     if (params?.lean) query.set("lean", "true");
     if (params?.unpaidOnly) query.set("unpaidOnly", "true");
     if (params?.unpaidAcknowledged !== undefined) query.set("unpaidAcknowledged", String(params.unpaidAcknowledged));
@@ -285,14 +287,20 @@ export function registerOrderListHandlers() {
     orderNumber?: number;
     search?: string;
     operationDay?: string;
+    userId?: string;
   }) => {
     const query = new URLSearchParams();
     if (params?.orderNumber !== undefined) query.set("orderNumber", String(params.orderNumber));
     if (params?.search) query.set("search", params.search);
     if (params?.operationDay) query.set("operationDay", params.operationDay);
+    if (params?.userId) query.set("userId", params.userId);
     const queryString = query.toString() ? `?${query.toString()}` : "";
     return apiFetch(`/orders/counts${queryString}`);
   });
+  ipcMain.handle("order:get-waiter-summary", async (_event, userId: string) =>
+    apiFetch(`/orders/waiter-summary?userId=${encodeURIComponent(userId)}`)
+  );
+  ipcMain.handle("order:get-waiter-roster", async () => apiFetch("/orders/waiter-roster"));
   ipcMain.handle("order:get-count", async () => apiFetch("/orders/count"));
   ipcMain.handle("order:get-unpaid-count", async () => apiFetch("/orders/unpaid-count"));
   ipcMain.handle("order:get-pending-voids", async (_event, userId: string) =>

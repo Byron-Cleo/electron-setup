@@ -2524,6 +2524,7 @@ function PaymentView({ shiftType, operationDay }: { shiftType?: string; operatio
             batchId,
             split?.mpesaAmount,
             split?.cashAmount,
+            user?.id,
           )
         })
       )
@@ -2966,6 +2967,7 @@ function PaymentView({ shiftType, operationDay }: { shiftType?: string; operatio
                     undefined,
                     isPartialMethod(payMethod) ? parseAmountInput(payMpesaAmount) : undefined,
                     isPartialMethod(payMethod) ? parseAmountInput(payCashAmount) : undefined,
+                    user?.id,
                   )
                   setOrders((prev) => prev.filter((o) => o.id !== payOrder.id))
                   setPayOrder(null)

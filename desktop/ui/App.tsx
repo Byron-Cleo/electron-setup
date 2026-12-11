@@ -13,6 +13,7 @@ import AdminMenu from "./pages/admin/Menu"
 import AdminKitchen from "./pages/admin/Kitchen"
 import AdminStore from "./pages/admin/Store"
 import AdminCashier from "./pages/admin/Cashier"
+import AdminWaiterOrders from "./pages/admin/WaiterOrders"
 import AdminReports from "./pages/admin/Reports"
 import AdminReportsII from "./pages/admin/ReportsII"
 import AdminCustomers from "./pages/admin/Customers"
@@ -44,6 +45,9 @@ function AdminIndex() {
   }
   if (user?.role === "cashier" || (user?.role === "waiter" && userRoles.includes("cashier"))) {
     return <Navigate to="/admin/cashier" replace />
+  }
+  if (user?.role === "waiter" && !userRoles.includes("admin") && !userRoles.includes("manager")) {
+    return <Navigate to="/admin/waiter-orders" replace />
   }
   return <Dashboard />
 }
@@ -127,7 +131,7 @@ function App() {
         <Route
           path="/admin"
           element={
-            <ProtectedRoute role={["admin", "manager", "cashier", "store", "kitchen"]}>
+            <ProtectedRoute role={["admin", "manager", "cashier", "store", "kitchen", "waiter"]}>
               <AdminLayout />
             </ProtectedRoute>
           }
@@ -143,12 +147,36 @@ function App() {
               <AdminShiftManagement />
             </ProtectedRoute>
           } />
-          <Route path="store" element={<AdminStore />} />
-          <Route path="store/stock-supplies" element={<StockSupplies />} />
-          <Route path="store/stock-supplies/new" element={<StockSupplyForm />} />
-          <Route path="store/stock-supplies/:id" element={<StockSupplyForm />} />
-          <Route path="users" element={<AdminUsers />} />
-          <Route path="menu" element={<AdminMenu />} />
+          <Route path="store" element={
+            <ProtectedRoute role={["admin", "manager", "store"]}>
+              <AdminStore />
+            </ProtectedRoute>
+          } />
+          <Route path="store/stock-supplies" element={
+            <ProtectedRoute role={["admin", "manager", "store"]}>
+              <StockSupplies />
+            </ProtectedRoute>
+          } />
+          <Route path="store/stock-supplies/new" element={
+            <ProtectedRoute role={["admin", "manager", "store"]}>
+              <StockSupplyForm />
+            </ProtectedRoute>
+          } />
+          <Route path="store/stock-supplies/:id" element={
+            <ProtectedRoute role={["admin", "manager", "store"]}>
+              <StockSupplyForm />
+            </ProtectedRoute>
+          } />
+          <Route path="users" element={
+            <ProtectedRoute role={["admin", "manager"]}>
+              <AdminUsers />
+            </ProtectedRoute>
+          } />
+          <Route path="menu" element={
+            <ProtectedRoute role={["admin", "manager"]}>
+              <AdminMenu />
+            </ProtectedRoute>
+          } />
           <Route path="kitchen" element={
             <ProtectedRoute role={["admin", "manager", "kitchen"]}>
               <AdminKitchen />
@@ -191,6 +219,14 @@ function App() {
             element={
               <ProtectedRoute role={["admin", "manager", "cashier"]}>
                 <CustomerDetail />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="waiter-orders"
+            element={
+              <ProtectedRoute role={["waiter", "cashier", "admin", "manager"]}>
+                <AdminWaiterOrders />
               </ProtectedRoute>
             }
           />
