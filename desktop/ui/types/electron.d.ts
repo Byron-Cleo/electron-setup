@@ -1606,8 +1606,8 @@ interface ElectronAPI {
     getAll: (params?: { orderNumber?: number; search?: string; operationDay?: string; limit?: number; offset?: number; lean?: boolean; unpaidOnly?: boolean; unpaidAcknowledged?: boolean; userId?: string }) => Promise<Order[]>;
     get: (orderId: string) => Promise<Order>;
     getCounts: (params?: { orderNumber?: number; search?: string; operationDay?: string; userId?: string }) => Promise<{ all: number; unpaid: number; mpesa: number; cash: number; partial: number; voided: number; markedUnpaid: number; batch: number }>;
-    getWaiterSummary: (userId: string) => Promise<{ shiftId: string; shiftType: string; operationDay: string; total: number; paid: number; voided: number; paidAmount: number }[]>;
-    getWaiterRoster: () => Promise<{ userId: string; name: string; orderCount: number; totalAmount: number }[]>;
+    getWaiterSummary: (userId: string) => Promise<{ shiftId: string; shiftType: string; operationDay: string; total: number; paid: number; voided: number; paidAmount: number; pending: number; pendingAmount: number }[]>;
+    getWaiterRoster: () => Promise<{ userId: string; name: string; orderCount: number; totalAmount: number; pendingCount: number; pendingAmount: number }[]>;
     getCount: () => Promise<{ count: number }>;
     getUnpaidCount: () => Promise<{ count: number }>;
     getPendingVoids: (userId: string) => Promise<Order[]>;

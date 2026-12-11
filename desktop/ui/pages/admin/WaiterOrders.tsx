@@ -173,6 +173,8 @@ const DATE_COLUMNS: Column[] = [
   { label: "Orders", key: "orders", align: "center" },
   { label: "Paid", key: "paid", align: "center" },
   { label: "Paid Amount", key: "paidAmount", align: "right" },
+  { label: "Pending Payment", key: "pending", align: "center" },
+  { label: "Unpaid", key: "unpaid", align: "right" },
   { label: "Void", key: "void", align: "center" },
 ]
 
@@ -180,6 +182,8 @@ const ROSTER_COLUMNS: Column[] = [
   { label: "Waiter", key: "name" },
   { label: "Orders Generated", key: "orders", align: "center" },
   { label: "Amount", key: "amount", align: "right" },
+  { label: "Pending Payment", key: "pending", align: "center" },
+  { label: "Unpaid", key: "unpaid", align: "right" },
 ]
 
 type View =
@@ -291,6 +295,22 @@ function WaiterRosterView({ onBack, onSelect }: { onBack: () => void; onSelect: 
                     {money(entry.totalAmount)}
                   </span>
                 )
+              case "pending":
+                return (
+                  <span className={`inline-flex min-w-12 justify-center rounded-md px-2 py-0.5 font-semibold tabular-nums ${
+                    (entry.pendingCount ?? 0) > 0 ? "bg-red-100 text-red-700" : "bg-admin-muted/30 text-admin-muted"
+                  }`}>
+                    {entry.pendingCount ?? 0}
+                  </span>
+                )
+              case "unpaid":
+                return (
+                  <span className={`inline-flex justify-end rounded-md px-2 py-0.5 font-semibold tabular-nums ${
+                    (entry.pendingAmount ?? 0) > 0 ? "bg-red-100 text-red-700" : "bg-admin-muted/30 text-admin-muted"
+                  }`}>
+                    {money(entry.pendingAmount ?? 0)}
+                  </span>
+                )
               default:
                 return null
             }
@@ -391,6 +411,22 @@ function WaiterDatesView({
                 return (
                   <span className="tabular-nums font-semibold text-green-700">
                     {money(row.paidAmount)}
+                  </span>
+                )
+              case "pending":
+                return (
+                  <span className={`inline-flex min-w-12 justify-center rounded-md px-2 py-0.5 font-semibold tabular-nums ${
+                    (row.pending ?? 0) > 0 ? "bg-red-100 text-red-700" : "bg-admin-muted/30 text-admin-muted"
+                  }`}>
+                    {row.pending ?? 0}
+                  </span>
+                )
+              case "unpaid":
+                return (
+                  <span className={`inline-flex justify-end rounded-md px-2 py-0.5 font-semibold tabular-nums ${
+                    (row.pendingAmount ?? 0) > 0 ? "bg-red-100 text-red-700" : "bg-admin-muted/30 text-admin-muted"
+                  }`}>
+                    {money(row.pendingAmount ?? 0)}
                   </span>
                 )
               case "void":

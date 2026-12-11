@@ -1,7 +1,7 @@
 {
   "name": "pos-billing-system",
   "private": true,
-  "version": "0.0.4",
+  "version": "0.0.5",
   "description": "Eraeva POS billing system for restaurant management",
   "author": "Eraeva",
   "type": "module",

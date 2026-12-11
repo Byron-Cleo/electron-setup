@@ -13,14 +13,25 @@ Complete
 - Waiters see every order they generated, grouped by day and shift, with payment mode, paid amount, void count and the cashier who cleared it
 - Admins/managers also get a roster of every waiter with the orders generated and the money they are worth
 - Reports-II → Customers' Outstanding: customer and system-marked waiter rows drill down into the individual pending orders behind each balance
+- Pending payment is visible: how many generated orders still await payment and what they are worth (red-highlighted)
+- Long orders stay usable: the items scroll and the confirm-payment / confirm-void buttons remain on screen
 
 ## Notes
 
 - Feature specs: context/features/frontend/waiter-your-orders.md, context/features/frontend/outstanding-drilldown.md
-- Branches: feature/waiter/your-orders (merged, kept), feature/admin/outstanding-drilldown (Reports-II drill-down)
+- Branches: feature/waiter/your-orders (merged, kept), feature/admin/outstanding-drilldown (merged, kept)
 - New schema column: Order.paidById (nullable uuid) — records the cashier who cleared the order; rows paid before this stay null
+- Rule: an order is paid, voided, or awaiting payment — pending = not paid and not voided
 
 ## History
+
+### frontend + backend - 2026-12-11 — Pending-payment columns + long-order scroll fixes + 0.0.5 installer
+
+- Pending Payment + Unpaid columns on the waiter day/shift table and the manager roster — backend adds pending/pendingAmount to GET /api/orders/waiter-summary and pendingCount/pendingAmount to GET /api/orders/waiter-roster (orders that are neither paid nor voided), both highlighted with a red badge
+- White-screen guard — the roster/day tables fall back to 0 when the backend is older than the UI, so a stale API can no longer blank the page (money(undefined) used to throw)
+- Long orders: payment and void dialogs are capped at 85vh with a scrolling body and a pinned footer; an order with more than 5 items scrolls inside its own box so Confirm Payment / Confirm Void stay visible — applies to the shared PaymentMethodDialog, the cashier single-order payment, batch wizard and order-details dialogs
+- Backend rebuilt and pm2 restarted (pid 1440), frontend rebuilt (npm run build + build:web --server same-origin), verified live on :3001
+- Version bumped to 0.0.5 for the Windows installer
 
 ### frontend - 2026-12-11 — Reports-II Outstanding Drill-Down (customer + system-marked waiter rows)
 

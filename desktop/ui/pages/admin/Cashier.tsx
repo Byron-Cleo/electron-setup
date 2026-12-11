@@ -1433,14 +1433,14 @@ function OrdersView({ shiftType, operationDay }: { shiftType?: string; operation
       )}
 
       <Dialog open={detailOrder !== null} onOpenChange={(open) => { if (!open) setDetailOrder(null) }}>
-        <DialogContent className="sm:max-w-lg max-h-[85vh] overflow-y-auto">
-          <DialogHeader>
+        <DialogContent className="flex max-h-[85vh] flex-col overflow-hidden sm:max-w-lg">
+          <DialogHeader className="shrink-0">
             <DialogTitle>Order #{detailOrder?.orderNumber}</DialogTitle>
             <DialogDescription>Order details and items</DialogDescription>
           </DialogHeader>
 
           {detailOrder && (
-            <div className="space-y-4">
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2 rounded-lg border border-admin-card-border bg-admin-content p-4 text-sm">
                 <div className="text-admin-muted">Meal</div>
                 <div className="font-medium">{detailOrder.mealType}</div>
@@ -1474,7 +1474,7 @@ function OrdersView({ shiftType, operationDay }: { shiftType?: string; operation
                 </div>
               </div>
 
-              <div className="space-y-2">
+              <div className={cn("space-y-2", (detailOrder.OrderItem ?? []).length > 5 && "max-h-[40vh] overflow-y-auto pr-1")}>
                 {(detailOrder.OrderItem ?? []).map((item) => {
                   const starch = item.Starch
                   const vegetable = item.Vegetable
@@ -1520,7 +1520,7 @@ function OrdersView({ shiftType, operationDay }: { shiftType?: string; operation
             </div>
           )}
 
-          <DialogFooter showCloseButton />
+          <DialogFooter showCloseButton className="shrink-0" />
         </DialogContent>
       </Dialog>
 
@@ -2861,13 +2861,13 @@ function PaymentView({ shiftType, operationDay }: { shiftType?: string; operatio
 
       {/* Single Order Payment Dialog */}
       <Dialog open={payOrder !== null} onOpenChange={(open) => { if (!open) setPayOrder(null) }}>
-        <DialogContent className="sm:max-w-xl">
-          <DialogHeader>
+        <DialogContent className="flex max-h-[85vh] flex-col overflow-hidden sm:max-w-xl">
+          <DialogHeader className="shrink-0">
             <DialogTitle className="text-center text-xs font-black uppercase tracking-widest text-green-600">Pay Order #{payOrder?.orderNumber}</DialogTitle>
           </DialogHeader>
 
           {payOrder && (
-            <div className="space-y-4">
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2 rounded-lg border border-admin-card-border bg-admin-content p-4 text-sm">
                 <div className="text-admin-muted">Meal</div>
                 <div className="font-medium">{payOrder.mealType}</div>
@@ -2875,7 +2875,7 @@ function PaymentView({ shiftType, operationDay }: { shiftType?: string; operatio
                 <div className="font-medium">{payOrder.User?.name ?? "—"}</div>
               </div>
 
-              <div className="space-y-2">
+              <div className={cn("space-y-2", (payOrder.OrderItem ?? []).length > 5 && "max-h-[40vh] overflow-y-auto pr-1")}>
                 {(payOrder.OrderItem ?? []).map((item) => {
                   const accomp = [item.Starch?.name, item.Vegetable?.name].filter(Boolean).join(", ")
                   return (
@@ -2951,7 +2951,7 @@ function PaymentView({ shiftType, operationDay }: { shiftType?: string; operatio
             </div>
           )}
 
-          <DialogFooter>
+          <DialogFooter className="shrink-0">
             <Button
               type="button"
               className="bg-red-100 text-red-700 hover:bg-red-200 border-red-200"
@@ -2986,11 +2986,12 @@ function PaymentView({ shiftType, operationDay }: { shiftType?: string; operatio
 
       {/* Batch Payment Wizard */}
       <Dialog open={wizardOpen} onOpenChange={(open) => { if (!open) setWizardOpen(false) }}>
-        <DialogContent className="sm:max-w-xl max-h-[85vh] overflow-y-auto">
-          <DialogHeader>
+        <DialogContent className="flex max-h-[85vh] flex-col overflow-hidden sm:max-w-xl">
+          <DialogHeader className="shrink-0">
             <DialogTitle className="text-center text-xs font-black uppercase tracking-widest text-blue-600">Batch Payment</DialogTitle>
           </DialogHeader>
 
+          <div className="min-h-0 flex-1 overflow-y-auto pr-1">
           {/* Step Indicators */}
           <div className="flex items-center justify-center gap-2 py-2">
             {stepLabels.map((label, i) => {
@@ -3135,8 +3136,9 @@ function PaymentView({ shiftType, operationDay }: { shiftType?: string; operatio
               )}
             </div>
           )}
+          </div>
 
-          <DialogFooter>
+          <DialogFooter className="shrink-0">
             <div className="flex items-center justify-between w-full">
               <div>
                 {wizardStep > 1 && (
