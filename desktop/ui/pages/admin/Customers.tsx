@@ -15,7 +15,7 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog"
 import { usePagination } from "@/hooks/usePagination"
-import { Plus, Pencil, Trash2, BookOpen } from "lucide-react"
+import { Plus, Pencil, Trash2, Banknote } from "lucide-react"
 
 export default function Customers() {
   const navigate = useNavigate()
@@ -174,10 +174,10 @@ export default function Customers() {
                     </Button>
                     <Button
                       size="sm"
-                      className="bg-blue-600 text-white hover:bg-blue-700"
+                      className="bg-green-600 text-white hover:bg-green-700"
                       onClick={() => navigate(`/admin/customers/${c.id}`)}
                     >
-                      <BookOpen className="h-3 w-3 mr-1" /> Ledger
+                      <Banknote className="h-3 w-3 mr-1" /> All Orders
                     </Button>
                   </div>
                 )
